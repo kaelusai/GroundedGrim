@@ -90,9 +90,6 @@ Simulation:
     # セットバックの違反レベル閾値
     # 旧仕様の挙動は 1 です
     setback-violation-threshold: 1
-    # Max residual tolerance for firework look interpolation (blocks/tick)
-    # Increase to 0.10 if getting false positives during fast turns with fireworks
-    firework-residual-cap: 0.008
 
 # Flying prediction - validates creative/ability flying speed
 # This was previously disabled in GrimAC, allowing unlimited fly speed

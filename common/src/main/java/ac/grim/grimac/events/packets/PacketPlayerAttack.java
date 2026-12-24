@@ -76,9 +76,10 @@ public class PacketPlayerAttack extends PacketListenerAbstract {
             onAttack(event, player, packet.getEntityId());
         } else if (event.getPacketType() == PacketType.Play.Client.SPECTATE_ENTITY) {
             GrimPlayer player = GrimAPI.INSTANCE.getPlayerDataManager().getPlayer(event.getUser());
-            if (player == null) return;
+            if (player == null || player.gamemode != GameMode.SPECTATOR) return;
 
             WrapperPlayClientSpectateEntity packet = new WrapperPlayClientSpectateEntity(event);
+            if (!packet.hasEntityId()) return;
             onAttack(event, player, packet.getEntityId());
         }
     }
@@ -102,16 +103,15 @@ public class PacketPlayerAttack extends PacketListenerAbstract {
         ItemStack heldItem = player.inventory.getHeldItem();
         PacketEntity entity = player.compensatedEntities.getEntity(entityId);
 
-        if (entity != null && (!entity.isLivingEntity || entity.getType() == EntityTypes.PLAYER || entity.getType() == EntityTypes.PAINTING
-                || entity.getType() == EntityTypes.ENDER_DRAGON && player.getClientVersion().isOlderThan(ClientVersion.V_1_21_2))) {
+        if (shouldPredictAttackSlow(player, entity)) {
             int knockbackLevel = player.getClientVersion().isOlderThan(ClientVersion.V_1_21) && heldItem != null
                     ? heldItem.getEnchantmentLevel(EnchantmentTypes.KNOCKBACK)
                     : 0;
             final boolean hasNegativeKB = knockbackLevel < 0;
 
             final boolean isLegacyPlayer = player.getClientVersion().isOlderThanOrEquals(ClientVersion.V_1_8);
-            // assume cooldown is full on 1.8 servers
-            final boolean sufficientCooldownProgress = isLegacyPlayer || player.attackCooldown.getMinimumProgress() > 0.9F;
+            // assume cooldown is full on 1.8 servers. Player#attack reads getAttackStrengthScale(0.5F)
+            final boolean sufficientCooldownProgress = isLegacyPlayer || player.attackCooldown.getMinimumProgress(0.5F) > 0.9F;
 
             if (!isLegacyPlayer) {
                 knockbackLevel = Math.max(knockbackLevel, 0);
@@ -122,8 +122,8 @@ public class PacketPlayerAttack extends PacketListenerAbstract {
             // Players with knockback enchantments always get slowed
 
             if (player.lastSprinting && !hasNegativeKB && sufficientCooldownProgress || knockbackLevel > 0) {
-                player.minAttackSlow++;
-                player.maxAttackSlow++;
+                if (player.minAttackSlow != Byte.MAX_VALUE) player.minAttackSlow++;
+                if (player.maxAttackSlow != Byte.MAX_VALUE) player.maxAttackSlow++;
 
                 // Players cannot slow themselves twice in one tick without a knockback sword
                 if (knockbackLevel == 0) {
@@ -138,13 +138,31 @@ public class PacketPlayerAttack extends PacketListenerAbstract {
                 }
 
                 // 1.9+ player who might have been slowed, but we can't be sure
-                player.maxAttackSlow++;
+                if (player.maxAttackSlow != Byte.MAX_VALUE) player.maxAttackSlow++;
             }
         }
 
+        // MultiPlayerGameMode#attack resets the charge right after it sends an attack. A 1.21.11 spectator's click goes
+        // out as an attack but doesn't reset it
         if (player.gamemode != GameMode.SPECTATOR) {
-            player.attackCooldown.reset();
+            player.attackCooldown.resetMinimum();
+            player.attackCooldown.resetMaximum();
         }
+    }
+
+    private static boolean shouldPredictAttackSlow(@NotNull GrimPlayer player, PacketEntity entity) {
+        if (entity == null) return false;
+
+        // Hanging entities (item frames, paintings, leash knots) handle the hit themselves
+        // and the client returns from the attack before it gets to the slowdown
+        if (EntityTypes.isTypeInstanceOf(entity.getType(), EntityTypes.ABSTRACT_HANGING)) return false;
+
+        // The client never slows down after hitting an interaction entity: without the response tag it returns
+        // from the attack early, and with it the client-side hurt still returns false
+        if (entity.getType() == EntityTypes.INTERACTION) return false;
+
+        return !entity.isLivingEntity || entity.getType() == EntityTypes.PLAYER
+                || entity.getType() == EntityTypes.ENDER_DRAGON && player.getClientVersion().isOlderThan(ClientVersion.V_1_21_2);
     }
 
     private static boolean isInvalidEntity(@NotNull PacketReceiveEvent event, @NotNull GrimPlayer player, int entityId) {

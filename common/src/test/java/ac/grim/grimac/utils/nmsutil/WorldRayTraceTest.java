@@ -289,7 +289,7 @@ class WorldRayTraceTest {
         setField(world, "player", player);
         setField(world, "originalServerBlocks", new Long2ObjectOpenHashMap<>());
         BaseChunk chunk = mock(BaseChunk.class);
-        when(chunk.get(VERSION, 0, 0, 0)).thenReturn(closed);
+        when(chunk.get(any(ClientVersion.class), eq(0), eq(0), eq(0))).thenReturn(closed);
         when(world.getChunk(0, 0)).thenReturn(new Column(0, 0, new BaseChunk[]{chunk}, new long[1], 0));
         setField(player, "pointThreeEstimator", mock(PointThreeEstimator.class));
         setField(player, "compensatedGeysers", mock(CompensatedGeysers.class));

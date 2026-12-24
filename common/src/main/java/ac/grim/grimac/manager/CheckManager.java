@@ -95,106 +95,169 @@ public class CheckManager implements BasicReloadable {
     private final PostFlyingBlockBreakListener[] postFlyingBlockBreakListeners;
     private final PostPredictionListener[] postPredictionListeners;
 
-    public CheckManager(GrimPlayer player) {
+    public CheckManager(@NotNull GrimPlayer player) {
+        // TODO: migrate all packet listeners to pre-via
         processors = new ImmutableClassToInstanceMap.Builder<AbstractProcessor>()
-                .put(CompensatedCameraEntity.class, player.cameraEntity)
-                .put(ChatA.class, new ChatA(player))
-                .put(ChatB.class, new ChatB(player))
-                .put(ChatC.class, new ChatC(player))
-                .put(ChatD.class, new ChatD(player))
-                .put(BadPacketsA.class, new BadPacketsA(player))
-                .put(BadPacketsC.class, new BadPacketsC(player))
-                .put(BadPacketsF.class, new BadPacketsF(player))
-                .put(BadPacketsG.class, new BadPacketsG(player))
-                .put(BadPacketsI.class, new BadPacketsI(player))
-                .put(BadPacketsK.class, new BadPacketsK(player))
-                .put(BadPacketsM.class, new BadPacketsM(player))
-                .put(BadPacketsY.class, new BadPacketsY(player))
-                .put(BadPacketsZ.class, new BadPacketsZ(player))
-                .put(PacketOrderB.class, new PacketOrderB(player))
-                .put(PacketOrderC.class, new PacketOrderC(player))
-                .put(PacketOrderD.class, new PacketOrderD(player))
-                .put(SelfInteract.class, new SelfInteract(player))
-                .put(MultiActionsA.class, new MultiActionsA(player))
-                .put(MultiActionsE.class, new MultiActionsE(player))
-                .put(VehicleA.class, new VehicleA(player))
-                .put(VehicleB.class, new VehicleB(player))
-
-        // TODO: migrate the rest of these to pre-via
+                // processors that must run before checks
                 .put(PacketOrderProcessor.class, player.packetOrderProcessor)
+                .put(AimProcessor.class, new AimProcessor(player))
+
+                .put(CrashF.class, new CrashF(player)) // before CompensatedInventory
+
+                // other non-check processors
+                .put(GhostBlockDetector.class, new GhostBlockDetector(player))
+                .put(GhostBlockMitigation.class, new GhostBlockMitigation(player))
+                .put(PredictionRunner.class, new PredictionRunner(player))
+                .put(CompensatedCooldown.class, new CompensatedCooldown(player))
+                .put(VehiclePredictionRunner.class, new VehiclePredictionRunner(player))
                 .put(FreezeAttack.class, new FreezeAttack(player))
                 .put(Reach.class, new Reach(player))
                 .put(PacketEntityReplication.class, player.packetEntityReplication)
-                .put(PacketChangeGameState.class, new PacketChangeGameState(player))
+                // after PacketEntityReplication, which compares what the player holds with what a slot update brings
                 .put(CompensatedInventory.class, player.inventory)
+                .put(CompensatedCameraEntity.class, player.cameraEntity)
+                .put(AttackCooldownHandler.class, player.attackCooldown)
+                .put(PacketChangeGameState.class, new PacketChangeGameState(player))
                 .put(PacketPlayerAbilities.class, new PacketPlayerAbilities(player))
                 .put(PacketWorldBorder.class, new PacketWorldBorder(player))
-                .put(AttackCooldownHandler.class, player.attackCooldown)
                 .put(TeamHandler.class, new TeamHandler(player))
                 .put(ClientBrand.class, new ClientBrand(player))
-                .put(NoFall.class, new NoFall(player))
-                .put(ExploitA.class, new ExploitA(player))
-                .put(ExploitB.class, new ExploitB(player))
-                .put(BadPacketsD.class, new BadPacketsD(player))
+
+                // aim
+                .put(AimModulo360.class, new AimModulo360(player))
+                .put(AimDuplicateLook.class, new AimDuplicateLook(player))
+                .put(AuraSnapBack.class, new AuraSnapBack(player))
+
+                // badpackets
+                .put(BadPacketsA.class, new BadPacketsA(player))
+                .put(BadPacketsB.class, new BadPacketsB(player))
+                .put(BadPacketsC.class, new BadPacketsC(player))
                 .put(BadPacketsE.class, new BadPacketsE(player))
+                .put(BadPacketsF.class, new BadPacketsF(player))
+                .put(BadPacketsG.class, new BadPacketsG(player))
+                .put(BadPacketsH.class, new BadPacketsH(player))
+                .put(BadPacketsI.class, new BadPacketsI(player))
                 .put(BadPacketsJ.class, new BadPacketsJ(player))
+                .put(BadPacketsK.class, new BadPacketsK(player))
                 .put(BadPacketsL.class, new BadPacketsL(player))
+                .put(BadPacketsM.class, new BadPacketsM(player))
+                .put(BadPacketsN.class, new BadPacketsN(player))
                 .put(BadPacketsO.class, new BadPacketsO(player))
                 .put(BadPacketsP.class, new BadPacketsP(player))
                 .put(BadPacketsQ.class, new BadPacketsQ(player))
                 .put(BadPacketsR.class, new BadPacketsR(player))
                 .put(BadPacketsS.class, new BadPacketsS(player))
-                .put(InvalidInteractCursor.class, new InvalidInteractCursor(player))
+                .put(BadPacketsT.class, new BadPacketsT(player))
                 .put(BadPacketsU.class, new BadPacketsU(player))
                 .put(BadPacketsV.class, new BadPacketsV(player))
-                .put(MultiActionsC.class, new MultiActionsC(player))
-                .put(MultiActionsD.class, new MultiActionsD(player))
-                .put(PacketOrderO.class, new PacketOrderO(player))
-//                .put(PacketOrderP.class, new PacketOrderP(player))
-                .put(VehicleD.class, new VehicleD(player))
-                .put(VehicleE.class, new VehicleE(player))
-                .put(VehicleF.class, new VehicleF(player))
+                .put(BadPacketsW.class, new BadPacketsW(player))
+                .put(BadPacketsX.class, new BadPacketsX(player))
+                .put(BadPacketsY.class, new BadPacketsY(player))
+                .put(BadPacketsZ.class, new BadPacketsZ(player))
+
+                // break
+                .put(AirLiquidBreak.class, new AirLiquidBreak(player))
+                .put(FarBreak.class, new FarBreak(player))
+                .put(InvalidBreak.class, new InvalidBreak(player))
+                .put(MultiBreak.class, new MultiBreak(player))
+                .put(NoSwingBreak.class, new NoSwingBreak(player))
+                .put(PositionBreakA.class, new PositionBreakA(player))
+                .put(PositionBreakB.class, new PositionBreakB(player))
+                // .put(RotationBreak.class, new RotationBreak(player)) // Disabled: false positives on camera rotation
+
+                // chat
+                .put(ChatA.class, new ChatA(player))
+                .put(ChatB.class, new ChatB(player))
+                .put(ChatC.class, new ChatC(player))
+                .put(ChatD.class, new ChatD(player))
+
+                // combat
+                .put(Hitboxes.class, new Hitboxes(player)) // invoked by Reach
+                .put(WallHit.class, new WallHit(player)) // invoked by Reach
+                .put(EntityPierce.class, new EntityPierce(player)) // invoked by Reach
+                .put(HitboxDebugHandler.class, new HitboxDebugHandler(player))
+                .put(InvalidInteractCursor.class, new InvalidInteractCursor(player))
+                .put(InvalidInteractTarget.class, new InvalidInteractTarget(player))
+                .put(MultiInteractCursor.class, new MultiInteractCursor(player))
+                .put(MultiInteractTarget.class, new MultiInteractTarget(player))
+                .put(SelfInteract.class, new SelfInteract(player))
+                .put(FastStab.class, new FastStab(player))
+                .put(BehaviorA.class, new BehaviorA(player))
+                .put(BehaviorD.class, new BehaviorD(player))
+                .put(BehaviorE.class, new BehaviorE(player))
+                .put(TriggerA.class, new TriggerA(player))
+
+                // crash
+                .put(CrashA.class, new CrashA(player))
                 .put(CrashB.class, new CrashB(player))
+                .put(CrashC.class, new CrashC(player))
                 .put(CrashD.class, new CrashD(player))
                 .put(CrashE.class, new CrashE(player))
-                .put(CrashF.class, new CrashF(player))
+                .put(CrashG.class, new CrashG(player))
                 .put(CrashH.class, new CrashH(player))
                 .put(CrashI.class, new CrashI(player))
+                .put(CrashJ.class, new CrashJ(player))
+
+                // elytra
+                .put(ElytraAlreadyGliding.class, new ElytraAlreadyGliding(player))
+                .put(ElytraFrequency.class, new ElytraFrequency(player))
+                .put(ElytraInput.class, new ElytraInput(player))
+                .put(FlyingElytra.class, new FlyingElytra(player))
+                .put(GroundElytra.class, new GroundElytra(player))
+                .put(LevitationElytra.class, new LevitationElytra(player))
+                .put(MissingElytra.class, new MissingElytra(player))
+                .put(VehicleElytra.class, new VehicleElytra(player))
+                .put(WaterElytra.class, new WaterElytra(player))
                 .put(ElytraJ.class, new ElytraJ(player))
+                .put(ElytraL.class, new ElytraL(player))
+                .put(ElytraM.class, new ElytraM(player))
+                .put(ElytraN.class, new ElytraN(player))
+                .put(ElytraO.class, new ElytraO(player))
+                .put(ElytraP.class, new ElytraP(player))
+
+                // inventory
                 .put(InventoryA.class, new InventoryA(player))
                 .put(InventoryB.class, new InventoryB(player))
+                .put(InventoryC.class, new InventoryC(player))
+                .put(InventoryD.class, new InventoryD(player))
                 .put(InventoryE.class, new InventoryE(player))
                 .put(InventoryF.class, new InventoryF(player))
                 .put(InventoryG.class, new InventoryG(player))
                 .put(AutoTotemA.class, new AutoTotemA(player))
                 .put(AutoTotemB.class, new AutoTotemB(player))
-                .put(AutoSwapC.class, new AutoSwapC(player))
                 .put(AutoTotemC.class, new AutoTotemC(player))
-                .put(BehaviorD.class, new BehaviorD(player))
-                .put(BehaviorE.class, new BehaviorE(player))
-                .put(TriggerA.class, new TriggerA(player))
-                .put(AirStuck.class, new AirStuck(player))
-                .put(ElytraN.class, new ElytraN(player))
-                .put(ElytraO.class, new ElytraO(player))
-                .put(PacketLogger.class, new PacketLogger(player))
-                .put(SetbackBlocker.class, new SetbackBlocker(player)) // Must be last class otherwise we can't check while blocking packets
+                .put(AutoSwapC.class, new AutoSwapC(player))
 
-                .put(PredictionRunner.class, new PredictionRunner(player))
-                .put(CompensatedCooldown.class, new CompensatedCooldown(player))
-                .put(AimProcessor.class, new AimProcessor(player))
-                .put(AimModulo360.class, new AimModulo360(player))
-                .put(AimDuplicateLook.class, new AimDuplicateLook(player))
-                .put(BehaviorA.class, new BehaviorA(player))
-                .put(AuraSnapBack.class, new AuraSnapBack(player))
-                .put(VehiclePredictionRunner.class, new VehiclePredictionRunner(player))
+                // exploit
+                .put(ExploitA.class, new ExploitA(player))
+                .put(ExploitB.class, new ExploitB(player))
 
-                .put(NegativeTimer.class, new NegativeTimer(player))
+                // movement
                 .put(ExplosionHandler.class, new ExplosionHandler(player))
                 .put(KnockbackHandler.class, new KnockbackHandler(player))
-                .put(GhostBlockDetector.class, new GhostBlockDetector(player))
                 .put(Phase.class, new Phase(player))
+                .put(GroundSpoof.class, new GroundSpoof(player))
+                .put(NoFall.class, new NoFall(player))
+                .put(OffsetHandler.class, new OffsetHandler(player))
+                .put(NoSlow.class, new NoSlow(player))
+                .put(AirStuck.class, new AirStuck(player))
+                .put(BlockFlyGhost.class, new BlockFlyGhost(player))
+
+                // multiactions
+                .put(MultiActionsA.class, new MultiActionsA(player))
+                .put(MultiActionsB.class, new MultiActionsB(player))
+                .put(MultiActionsC.class, new MultiActionsC(player))
+                .put(MultiActionsD.class, new MultiActionsD(player))
+                .put(MultiActionsE.class, new MultiActionsE(player))
+                .put(MultiActionsF.class, new MultiActionsF(player))
+                .put(MultiActionsG.class, new MultiActionsG(player))
+
+                // packetorder
                 .put(Post.class, new Post(player))
                 .put(PacketOrderA.class, new PacketOrderA(player))
+                .put(PacketOrderB.class, new PacketOrderB(player))
+                .put(PacketOrderC.class, new PacketOrderC(player))
+                .put(PacketOrderD.class, new PacketOrderD(player))
                 .put(PacketOrderE.class, new PacketOrderE(player))
                 .put(PacketOrderF.class, new PacketOrderF(player))
                 .put(PacketOrderG.class, new PacketOrderG(player))
@@ -204,89 +267,64 @@ public class CheckManager implements BasicReloadable {
                 .put(PacketOrderK.class, new PacketOrderK(player))
                 .put(PacketOrderL.class, new PacketOrderL(player))
                 .put(PacketOrderM.class, new PacketOrderM(player))
-                .put(GroundSpoof.class, new GroundSpoof(player))
-                .put(BlockFlyGhost.class, new BlockFlyGhost(player))
-                .put(OffsetHandler.class, new OffsetHandler(player))
+                .put(PacketOrderN.class, new PacketOrderN(player))
+                .put(PacketOrderO.class, new PacketOrderO(player))
+                .put(PacketOrderP.class, new PacketOrderP(player))
+                .put(TransactionOrder.class, new TransactionOrder(player))
+
+                // place
+                .put(AirLiquidPlace.class, new AirLiquidPlace(player))
+                .put(DuplicateRotPlace.class, new DuplicateRotPlace(player))
+                .put(FabricatedPlace.class, new FabricatedPlace(player))
+                .put(FarPlace.class, new FarPlace(player))
+                .put(InvalidPlaceCursor.class, new InvalidPlaceCursor(player))
+                .put(InvalidPlaceFace.class, new InvalidPlaceFace(player))
+                .put(MultiPlace.class, new MultiPlace(player))
+                .put(PositionPlace.class, new PositionPlace(player))
+                // .put(RotationPlace.class, new RotationPlace(player)) // Disabled: false positives on camera rotation
+
+                // sprint
+                // .put(BlindSprint.class, new BlindSprint(player)) // Disabled: useless check, false positives
+                .put(GlidingSprint.class, new GlidingSprint(player))
+                .put(HungerSprint.class, new HungerSprint(player))
+                .put(ItemUseSprint.class, new ItemUseSprint(player))
+                .put(SneakSprint.class, new SneakSprint(player))
+                .put(WallSprint.class, new WallSprint(player))
+                // .put(WaterSprint.class, new WaterSprint(player)) // Disabled: bad implementation, false positives
+
+                // timer
+                .put(NegativeTimer.class, new NegativeTimer(player))
+                .put(TickTimer.class, new TickTimer(player))
+                .put(Timer.class, new Timer(player))
+                .put(TimerLimit.class, new TimerLimit(player))
+                .put(VehicleTimer.class, new VehicleTimer(player))
+
+                // Let the bounds and timer checks handle their cancellations first.
+                .put(BadPacketsD.class, new BadPacketsD(player))
+
+                // vehicle
+                .put(VehicleA.class, new VehicleA(player))
+                .put(VehicleB.class, new VehicleB(player))
+                .put(VehicleC.class, new VehicleC(player))
+                .put(VehicleD.class, new VehicleD(player))
+                .put(VehicleE.class, new VehicleE(player))
+                .put(VehicleF.class, new VehicleF(player))
+
+                // debug
                 .put(SuperDebug.class, new SuperDebug(player))
                 .put(DebugHandler.class, new DebugHandler(player))
-                .put(BadPacketsX.class, new BadPacketsX(player))
-                .put(NoSlow.class, new NoSlow(player))
-                .put(SprintA.class, new SprintA(player))
-                .put(SprintB.class, new SprintB(player))
-                .put(SprintC.class, new SprintC(player))
-                // .put(SprintD.class, new SprintD(player)) // Disabled: useless check, false positives
-                .put(SprintE.class, new SprintE(player))
-                .put(SprintF.class, new SprintF(player))
-                // .put(SprintG.class, new SprintG(player)) // Disabled: bad implementation, false positives
-                .put(MultiInteractA.class, new MultiInteractA(player))
-                .put(MultiInteractB.class, new MultiInteractB(player))
-                .put(ElytraA.class, new ElytraA(player))
-                .put(ElytraB.class, new ElytraB(player))
-                .put(ElytraC.class, new ElytraC(player))
-                .put(ElytraD.class, new ElytraD(player))
-                .put(ElytraE.class, new ElytraE(player))
-                .put(ElytraF.class, new ElytraF(player))
-                .put(ElytraG.class, new ElytraG(player))
-                .put(ElytraH.class, new ElytraH(player))
-                .put(ElytraI.class, new ElytraI(player))
-                .put(ElytraL.class, new ElytraL(player))
-                .put(ElytraM.class, new ElytraM(player))
-                .put(ElytraP.class, new ElytraP(player))
+                .put(PacketLogger.class, new PacketLogger(player))
+
+                // Update mining targets together after other checks can cancel the start.
+                .put(FastBreak.class, new FastBreak(player))
+                .put(WrongBreak.class, new WrongBreak(player))
+
+                // processors intended to run last
                 .put(SetbackTeleportUtil.class, new SetbackTeleportUtil(player)) // Avoid teleporting to new position, update safe pos last
                 .put(CompensatedFireworks.class, player.fireworks)
                 .put(SneakingEstimator.class, new SneakingEstimator(player))
                 .put(LastInstanceManager.class, player.lastInstanceManager)
-
-                .put(InvalidPlaceCursor.class, new InvalidPlaceCursor(player))
-                .put(InvalidPlaceFace.class, new InvalidPlaceFace(player))
-                .put(AirLiquidPlace.class, new AirLiquidPlace(player))
-                .put(MultiPlace.class, new MultiPlace(player))
-                .put(MultiActionsF.class, new MultiActionsF(player))
-                .put(MultiActionsG.class, new MultiActionsG(player))
-                .put(BadPacketsH.class, new BadPacketsH(player))
-                .put(CrashG.class, new CrashG(player))
-                .put(FarPlace.class, new FarPlace(player))
-                .put(FabricatedPlace.class, new FabricatedPlace(player))
-                .put(PositionPlace.class, new PositionPlace(player))
-                // .put(RotationPlace.class, new RotationPlace(player)) // Disabled: false positives on camera rotation
-                .put(PacketOrderN.class, new PacketOrderN(player))
-                .put(DuplicateRotPlace.class, new DuplicateRotPlace(player))
-                .put(GhostBlockMitigation.class, new GhostBlockMitigation(player))
-                .put(InventoryC.class, new InventoryC(player))
-                .put(InventoryD.class, new InventoryD(player))
-
-                .put(Timer.class, new Timer(player))
-                .put(TickTimer.class, new TickTimer(player))
-                .put(TimerLimit.class, new TimerLimit(player))
-                .put(CrashA.class, new CrashA(player))
-                .put(CrashC.class, new CrashC(player))
-                .put(CrashJ.class, new CrashJ(player))
-                .put(VehicleTimer.class, new VehicleTimer(player))
-
-                .put(AirLiquidBreak.class, new AirLiquidBreak(player))
-                .put(WrongBreak.class, new WrongBreak(player))
-                // .put(RotationBreak.class, new RotationBreak(player)) // Disabled: false positives on camera rotation
-                .put(FastBreak.class, new FastBreak(player))
-                .put(MultiBreak.class, new MultiBreak(player))
-                .put(NoSwingBreak.class, new NoSwingBreak(player))
-                .put(FarBreak.class, new FarBreak(player))
-                .put(InvalidBreak.class, new InvalidBreak(player))
-                .put(PositionBreakA.class, new PositionBreakA(player))
-                .put(PositionBreakB.class, new PositionBreakB(player))
-                .put(MultiActionsB.class, new MultiActionsB(player))
-
-        // All checks that have no listeners, generally invoked by other code to flag
-        // TODO migrate more checks to here
-                // BadPacketsB/N/W, VehicleC, and TransactionOrder are packet checks with no listener
-                .put(BadPacketsB.class, new BadPacketsB(player))
-                .put(BadPacketsN.class, new BadPacketsN(player))
-                .put(InvalidInteractTarget.class, new InvalidInteractTarget(player))
-                .put(TransactionOrder.class, new TransactionOrder(player))
-                .put(VehicleC.class, new VehicleC(player))
-                .put(Hitboxes.class, new Hitboxes(player)) // Hitboxes is invoked by Reach
-                .put(WallHit.class, new WallHit(player)) // WallHit is invoked by Reach
-                .put(EntityPierce.class, new EntityPierce(player)) // EntityPierce is invoked by Reach
-                .put(HitboxDebugHandler.class, new HitboxDebugHandler(player))
+                .put(SetbackBlocker.class, new SetbackBlocker(player)) // Must be last class otherwise we can't check while blocking packets
                 .build();
 
         ArrayList<AbstractCheck> checks = new ArrayList<>();

@@ -14,7 +14,7 @@ import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientCl
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerDigging;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityStatus;
 
-@CheckData(name = "AutoTotemA", configName = "AutoTotem", description = "Checks for inhuman totem re-equip speed", decay = 0.025)
+@CheckData(name = "AutoTotemA", configName = "AutoTotem", description = "Checks for inhuman totem re-equip speed", decay = 0.025f)
 public class AutoTotemA extends Check implements PacketReceiveListener, PacketSendListener {
 
     private long totemPopTime = 0;

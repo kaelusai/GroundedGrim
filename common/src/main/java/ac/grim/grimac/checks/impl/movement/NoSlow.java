@@ -157,7 +157,7 @@ public class NoSlow extends Check implements PostPredictionListener {
         if (verbose() == null) {
             return flagAndAlertWithSetback();
         }
-        InteractionHand hand = player.packetStateData.itemInUseHand;
+        InteractionHand hand = player.packetStateData.getItemInUseHand();
         int itemId = resolveItemId(hand);
         return flagWithSetback(V.write(verbose())
                 .f64(eff)

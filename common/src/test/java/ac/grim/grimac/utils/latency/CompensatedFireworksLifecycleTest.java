@@ -6,7 +6,7 @@ import ac.grim.grimac.checks.impl.badpackets.BadPacketsF;
 import ac.grim.grimac.checks.impl.badpackets.BadPacketsG;
 import ac.grim.grimac.checks.impl.badpackets.BadPacketsH;
 import ac.grim.grimac.checks.impl.badpackets.BadPacketsM;
-import ac.grim.grimac.checks.impl.elytra.ElytraC;
+import ac.grim.grimac.checks.impl.elytra.ElytraFrequency;
 import ac.grim.grimac.events.packets.PacketEntityReplication;
 import ac.grim.grimac.events.packets.PacketPlayerRespawn;
 import ac.grim.grimac.manager.LastInstanceManager;
@@ -160,7 +160,7 @@ class CompensatedFireworksLifecycleTest {
         when(player.checkManager.get(BadPacketsG.class)).thenReturn(mock(BadPacketsG.class));
         when(player.checkManager.get(BadPacketsH.class)).thenReturn(mock(BadPacketsH.class));
         when(player.checkManager.get(BadPacketsM.class)).thenReturn(mock(BadPacketsM.class));
-        when(player.checkManager.get(ElytraC.class)).thenReturn(mock(ElytraC.class));
+        when(player.checkManager.get(ElytraFrequency.class)).thenReturn(mock(ElytraFrequency.class));
 
         originalPlayerDataManager = GrimAPI.INSTANCE.getPlayerDataManager();
         PlayerDataManager pdm = mock(PlayerDataManager.class);
@@ -468,7 +468,7 @@ class CompensatedFireworksLifecycleTest {
     }
 
     @Test
-    void pointThreeEstimatorRequiresGlidingForFireworkSkip() throws ReflectiveOperationException {
+    void pointThreeEstimatorDoesNotUnconditionallySkipOnFireworks() throws ReflectiveOperationException {
         when(player.canSkipTicks()).thenReturn(true);
         player.clientVelocity = new Vector3dm();
         GrimPlayerFixture.set(player, "lastInstanceManager", new LastInstanceManager(player));
@@ -481,21 +481,23 @@ class CompensatedFireworksLifecycleTest {
         assertFalse(estimator.determineCanSkipTick(0.1F, Collections.emptySet()));
 
         player.wasGliding = true;
-        assertTrue(estimator.determineCanSkipTick(0.1F, Collections.emptySet()));
+        assertFalse(estimator.determineCanSkipTick(0.1F, Collections.emptySet()));
 
         player.wasGliding = false;
         estimator.updatePlayerGliding();
-        assertTrue(estimator.determineCanSkipTick(0.1F, Collections.emptySet()));
+        assertFalse(estimator.determineCanSkipTick(0.1F, Collections.emptySet()));
     }
 
     @Test
-    void predictionEngineElytraCapsSimulatedFireworksAndMatchesIncrementalMath() throws ReflectiveOperationException {
+    void hybridFireworksCapsSimulatedRocketsPreservesClientVelocityAndAvoidsDoubleBoost() throws ReflectiveOperationException {
         player.isGliding = player.wasGliding = true;
         player.stuckSpeedMultiplier = StuckSpeed.NONE;
         player.yaw = -90;
         player.lastYaw = -95;
         player.clientVelocity = new Vector3dm(0.5, -0.1, 0.2);
         when(player.canGlide()).thenReturn(true);
+        when(player.getPossibleVelocitiesMinusKnockback()).thenCallRealMethod();
+        when(player.getPossibleVelocities()).thenCallRealMethod();
         GrimPlayerFixture.set(player, "lastInstanceManager", new LastInstanceManager(player));
         GrimPlayerFixture.set(player, "trigHandler", new TrigHandler(player));
         GrimPlayerFixture.set(player, "uncertaintyHandler", new UncertaintyHandler(player));
@@ -507,24 +509,52 @@ class CompensatedFireworksLifecycleTest {
         when(player.checkManager.get(SneakingEstimator.class)).thenReturn(sneaking);
 
         for (int i = 0; i < 50; i++) {
-            fireworks.addNewFirework(900 + i);
+            int id = 900 + i;
+            player.compensatedEntities.entityMap.put(id, new PacketEntity(player, null, EntityTypes.FIREWORK_ROCKET, 0, 0, 0));
+            fireworks.addNewFirework(id);
         }
         assertEquals(PredictionEngineElytra.MAX_SIMULATED_FIREWORKS,
                 PredictionEngineElytra.cappedFireworksForBoost(player));
 
-        PredictionEngineElytra engine = new PredictionEngineElytra();
         Vector3dm init = player.clientVelocity.clone();
+        fireworks.onPredictionComplete(null);
+
+        // Must preserve unboosted clientVelocity and generate capped candidates for 2 trig modes.
+        assertEquals(0.0, player.clientVelocity.distance(init), 1e-9);
+        assertEquals(PredictionEngineElytra.MAX_SIMULATED_FIREWORKS * 2, fireworks.possibleVelocities.size());
+
+        PredictionEngineElytra engine = new PredictionEngineElytra();
         List<VectorData> results = engine.applyInputsToVelocityPossibilities(
-                player, Set.of(new VectorData(init.clone(), VectorData.VectorType.Normal)), 0);
+                player, player.getPossibleVelocitiesMinusKnockback(), 0);
 
         Vector3dm look = ReachUtils.getLook(player, player.yaw, player.pitch);
         Vector3dm expected = init.clone();
         for (int i = 0; i < 3; i++) {
-            PredictionEngineElytra.applyFireworkBoost(expected, look);
+            CompensatedFireworks.boost(expected, look);
         }
         expected = PredictionEngineElytra.getElytraMovement(player, expected, look).multiply(0.99F, 0.98F, 0.99F);
         Vector3dm finalExpected = expected;
         assertTrue(results.stream().anyMatch(v -> v.isFireworkBoost() && v.vector.distance(finalExpected) < 1e-9));
+
+        // On 1.16.4, fetchPossibleStartTickVectors must not re-boost candidates already in fireworks.possibleVelocities.
+        fireworks.clear();
+        player.compensatedEntities.entityMap.clear();
+        player.compensatedEntities.entityMap.put(999, new PacketEntity(player, null, EntityTypes.FIREWORK_ROCKET, 0, 0, 0));
+        fireworks.addNewFirework(999);
+        when(player.getClientVersion()).thenReturn(ClientVersion.V_1_16_4);
+        player.yaw = -90;
+        player.lastYaw = -90;
+        player.pitch = 0;
+        player.lastPitch = 0;
+        player.clientVelocity = new Vector3dm(0.0, 0.0, 0.0);
+        fireworks.onPredictionComplete(null);
+
+        Set<VectorData> startVectors = engine.fetchPossibleStartTickVectors(player);
+        Vector3dm singleBoost = CompensatedFireworks.boost(new Vector3dm(0, 0, 0), ReachUtils.getLook(player, -90, 0));
+        Vector3dm doubleBoost = CompensatedFireworks.boost(singleBoost.clone(), ReachUtils.getLook(player, -90, 0));
+        assertTrue(startVectors.stream().anyMatch(v -> v.isFireworkBoost() && v.vector.distance(singleBoost) < 1e-6));
+        assertFalse(startVectors.stream().anyMatch(v -> v.vector.distance(doubleBoost) < 1e-3),
+                "1.16.4 must not double-boost a single rocket");
     }
 
     private void sendRespawnAndAck(String worldName, byte keptData) {

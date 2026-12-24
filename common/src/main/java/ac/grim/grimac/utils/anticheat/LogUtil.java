@@ -11,11 +11,13 @@ import java.util.logging.Logger;
 @UtilityClass
 public class LogUtil {
     public void info(final String info) {
-        getLogger().info(info);
+        Logger logger = getLogger();
+        if (logger != null) logger.info(info);
     }
 
     public void warn(final String warn) {
-        getLogger().warning(warn);
+        Logger logger = getLogger();
+        if (logger != null) logger.warning(warn);
     }
 
     @SuppressWarnings("CallToPrintStackTrace")
@@ -29,7 +31,8 @@ public class LogUtil {
     }
 
     public void error(final String error) {
-        getLogger().severe(error);
+        Logger logger = getLogger();
+        if (logger != null) logger.severe(error);
     }
 
     @SuppressWarnings("CallToPrintStackTrace")
@@ -53,7 +56,8 @@ public class LogUtil {
     }
 
     public Logger getLogger() {
-        return GrimAPI.INSTANCE.getGrimPlugin().getLogger();
+        var plugin = GrimAPI.INSTANCE.getGrimPlugin();
+        return plugin != null ? plugin.getLogger() : null;
     }
 
     public void console(final String info) {

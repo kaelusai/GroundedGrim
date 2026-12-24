@@ -10,7 +10,7 @@ import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientEntityAction;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerFlying;
 
-@CheckData(name = "ElytraO", description = "Regular gliding-toggle pattern (swap-fly cheats)", experimental = true, decay = 0.05, setback = 3)
+@CheckData(name = "ElytraO", description = "Regular gliding-toggle pattern (swap-fly cheats)", experimental = true, decay = 0.05f, setback = 3)
 public class ElytraO extends Check implements PacketReceiveListener {
 
     private static final int BUF = 8;

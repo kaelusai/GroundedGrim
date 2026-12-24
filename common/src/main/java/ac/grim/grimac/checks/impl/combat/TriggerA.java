@@ -13,7 +13,7 @@ import com.github.retrooper.packetevents.protocol.player.GameMode;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientInteractEntity;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerFlying;
 
-@CheckData(name = "TriggerA", configName = "Trigger", description = "Checks for inhuman attack interval consistency", decay = 0.05)
+@CheckData(name = "TriggerA", configName = "Trigger", description = "Checks for inhuman attack interval consistency", decay = 0.05f)
 public class TriggerA extends Check implements PacketReceiveListener {
 
     private boolean playersOnly = true;

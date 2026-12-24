@@ -90,6 +90,9 @@ class PacketStaffListSpoofTest {
         when(user.getUUID()).thenReturn(viewerId);
         when(user.getClientVersion()).thenAnswer(call -> version);
         when(user.getPreViaEncoderState()).thenReturn(ConnectionState.PLAY);
+        when(user.getEncoderState()).thenReturn(ConnectionState.PLAY);
+        when(user.getClientEncoderState()).thenReturn(ConnectionState.PLAY);
+        when(user.getDecoderState()).thenReturn(ConnectionState.PLAY);
         doAnswer(call -> {
             PacketWrapper<?> packet = call.getArgument(0);
             assertEquals(PacketEvents.getAPI().getServerManager().getVersion(), packet.getServerVersion(),

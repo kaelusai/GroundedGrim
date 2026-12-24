@@ -142,7 +142,7 @@ final class ServerItemUseReplicationHandler {
                     : player.inventory.getHeldItem();
             if (!current.is(newType)) {
                 typeChanged.set(true);
-                if (hand == player.packetStateData.itemInUseHand
+                if (hand == player.packetStateData.getItemInUseHand()
                         && player.packetStateData.slowedByUsingItemTransaction < markedTransaction) {
                     player.packetStateData.setSlowedByUsingItem(false);
                 }
@@ -155,7 +155,7 @@ final class ServerItemUseReplicationHandler {
         // Inventory is already updated by T_post, so rely on T_pre's typeChanged check instead of resetting item usage again.
         player.latencyUtils.addRealTimeTask(markedTransaction + 1, () -> {
             if (typeChanged.get()
-                    && hand == player.packetStateData.itemInUseHand
+                    && hand == player.packetStateData.getItemInUseHand()
                     && player.packetStateData.slowedByUsingItemTransaction < markedTransaction) {
                 player.packetStateData.setSlowedByUsingItem(false);
             }
@@ -201,7 +201,7 @@ final class ServerItemUseReplicationHandler {
                 ItemType newType = newOffhand != null ? newOffhand.getType() : ItemTypes.AIR;
                 if (!player.inventory.getOffHand().is(newType)) {
                     offhandChanged.set(true);
-                    if (player.packetStateData.itemInUseHand == InteractionHand.OFF_HAND
+                    if (player.packetStateData.getItemInUseHand() == InteractionHand.OFF_HAND
                             && player.packetStateData.slowedByUsingItemTransaction < markedTransaction) {
                         player.packetStateData.setSlowedByUsingItem(false);
                     }
@@ -217,7 +217,7 @@ final class ServerItemUseReplicationHandler {
                 ItemType newType = newHeld != null ? newHeld.getType() : ItemTypes.AIR;
                 if (!player.inventory.getHeldItem().is(newType)) {
                     mainhandChanged.set(true);
-                    if (player.packetStateData.itemInUseHand == InteractionHand.MAIN_HAND
+                    if (player.packetStateData.getItemInUseHand() == InteractionHand.MAIN_HAND
                             && player.packetStateData.slowedByUsingItemTransaction < markedTransaction) {
                         player.packetStateData.setSlowedByUsingItem(false);
                     }
@@ -231,10 +231,10 @@ final class ServerItemUseReplicationHandler {
         player.latencyUtils.addRealTimeTask(markedTransaction + 1, () -> {
             if (player.packetStateData.slowedByUsingItemTransaction >= markedTransaction) return;
 
-            if (offhandChanged.get() && player.packetStateData.itemInUseHand == InteractionHand.OFF_HAND) {
+            if (offhandChanged.get() && player.packetStateData.getItemInUseHand() == InteractionHand.OFF_HAND) {
                 player.packetStateData.setSlowedByUsingItem(false);
             }
-            if (mainhandChanged.get() && player.packetStateData.itemInUseHand == InteractionHand.MAIN_HAND) {
+            if (mainhandChanged.get() && player.packetStateData.getItemInUseHand() == InteractionHand.MAIN_HAND) {
                 player.packetStateData.setSlowedByUsingItem(false);
             }
         });
@@ -264,7 +264,7 @@ final class ServerItemUseReplicationHandler {
         final int markedTransaction = player.lastTransactionSent.get();
         player.latencyUtils.addRealTimeTask(markedTransaction + 1, () -> {
             if (player.packetStateData.lastClientSlotChangeTransaction < markedTransaction) {
-                player.packetStateData.lastSlotSelected = slot;
+                player.packetStateData.lastSlotSelected = (byte) slot;
                 player.inventory.inventory.setSelected(slot);
             }
         });

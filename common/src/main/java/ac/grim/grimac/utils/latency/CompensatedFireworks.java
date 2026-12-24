@@ -5,9 +5,13 @@ import ac.grim.grimac.checks.type.PostPredictionListener;
 import ac.grim.grimac.checks.type.PrePredictionPacketReceiveListener;
 import ac.grim.grimac.manager.SetbackTeleportUtil;
 import ac.grim.grimac.player.GrimPlayer;
+import ac.grim.grimac.predictionengine.ElytraUncertainty;
+import ac.grim.grimac.predictionengine.predictions.PredictionEngineElytra;
 import ac.grim.grimac.utils.anticheat.update.PredictionComplete;
 import ac.grim.grimac.utils.data.TrackerData;
 import ac.grim.grimac.utils.data.packetentity.PacketEntity;
+import ac.grim.grimac.utils.math.Vector3dm;
+import ac.grim.grimac.utils.nmsutil.ReachUtils;
 import ac.grim.grimac.utils.nmsutil.WatchableIndexUtil;
 import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
@@ -20,6 +24,7 @@ import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.protocol.packettype.PacketTypeCommon;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -43,9 +48,18 @@ public class CompensatedFireworks extends GrimProcessor implements PostPredictio
     private final AtomicInteger serverGeneration = new AtomicInteger();
     private boolean hasExpiredDestroy;
     private int expiredDestroyTransaction;
+    public final List<Vector3dm> possibleVelocities = new ArrayList<>();
+    public float lastTickYaw;
 
     public CompensatedFireworks(GrimPlayer player) {
         super(player);
+    }
+
+    public static Vector3dm boost(Vector3dm velocity, Vector3dm look) {
+        return velocity.add(
+                look.getX() * 0.1 + (look.getX() * 1.5 - velocity.getX()) * 0.5,
+                look.getY() * 0.1 + (look.getY() * 1.5 - velocity.getY()) * 0.5,
+                look.getZ() * 0.1 + (look.getZ() * 1.5 - velocity.getZ()) * 0.5);
     }
 
     public static FireworkAttachState parseAttachState(@Nullable List<EntityData<?>> watchableObjects, int selfEntityId) {
@@ -177,6 +191,23 @@ public class CompensatedFireworks extends GrimProcessor implements PostPredictio
                 return entity == null || entity.getType() != EntityTypes.FIREWORK_ROCKET;
             });
         }
+
+        possibleVelocities.clear();
+        lastTickYaw = player.yaw;
+        if (activeFireworks.isEmpty() || !ElytraUncertainty.usedElytraPhysics(player)) return;
+
+        int maxFireworks = PredictionEngineElytra.cappedFireworksForBoost(player);
+        if (maxFireworks <= 0 || player.clientVelocity == null || player.trigHandler == null) return;
+
+        // Keep player.clientVelocity unboosted so Normal stays coasting and only Firework candidates get boost leniency.
+        Vector3dm unboosted = player.clientVelocity;
+        for (int shitmath = 0; shitmath <= 1; shitmath++, player.trigHandler.toggleShitMath()) {
+            Vector3dm look = ReachUtils.getLook(player, player.yaw, player.pitch);
+            Vector3dm velocity = unboosted.clone();
+            for (int i = 0; i < maxFireworks; i++) {
+                possibleVelocities.add(boost(velocity, look).clone());
+            }
+        }
     }
 
     public boolean hasFirework(int entityId) {
@@ -189,14 +220,13 @@ public class CompensatedFireworks extends GrimProcessor implements PostPredictio
     }
 
     public void removeFirework(int entityID) {
-        if (activeFireworks.contains(entityID)) {
-            fireworksToRemoveNextTick.add(entityID);
-        }
+        fireworksToRemoveNextTick.add(entityID);
     }
 
     public void clear() {
         activeFireworks.clear();
         fireworksToRemoveNextTick.clear();
+        possibleVelocities.clear();
         hasExpiredDestroy = false;
         expiredDestroyTransaction = 0;
     }

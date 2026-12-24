@@ -8,7 +8,7 @@ import ac.grim.grimac.utils.anticheat.update.PredictionComplete;
 import com.github.retrooper.packetevents.protocol.item.type.ItemTypes;
 import com.github.retrooper.packetevents.protocol.potion.PotionTypes;
 
-@CheckData(name = "ElytraP", description = "Sustained gliding-style velocity without a glider equipped", experimental = true, decay = 0.05, setback = 3)
+@CheckData(name = "ElytraP", description = "Sustained gliding-style velocity without a glider equipped", experimental = true, decay = 0.05f, setback = 3)
 public class ElytraP extends Check implements PostPredictionListener {
 
     // Wait long enough that elytra-flight residual inertia (drag 0.99) has decayed under vanilla

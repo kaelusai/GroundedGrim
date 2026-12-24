@@ -178,9 +178,13 @@ class PredictionEngineTest {
 
     @Test
     void lastGlidingTickWithActiveRocketCarriesGlideVelocity() {
+        player.isGliding = true;
         player.wasGliding = true;
-        player.uncertaintyHandler.lastGlidingChange.reset();
         player.fireworks.addNewFirework(1);
+        // Firework ticked at the end of the previous gliding tick.
+        player.fireworks.onPredictionComplete(null);
+        player.isGliding = false;
+        player.uncertaintyHandler.lastGlidingChange.reset();
         player.uncertaintyHandler.tickFireworksBox();
 
         Vector3dm expected = levelGlide(rocketImpulse(player.clientVelocity));
@@ -195,7 +199,10 @@ class PredictionEngineTest {
         player.uncertaintyHandler.lastGlidingChange.reset();
         Vector3dm expected = player.clientVelocity.clone();
         if (activeRocket) {
+            player.isGliding = true;
             player.fireworks.addNewFirework(1);
+            player.fireworks.onPredictionComplete(null);
+            player.isGliding = false;
             player.uncertaintyHandler.tickFireworksBox();
             expected = rocketImpulse(expected);
         }

@@ -9,7 +9,7 @@ import ac.grim.grimac.utils.nmsutil.BlockUtil;
 import com.github.retrooper.packetevents.protocol.potion.PotionTypes;
 import com.github.retrooper.packetevents.protocol.world.states.type.StateTypes;
 
-@CheckData(name = "ElytraL", description = "Checks for impossible elytra hovering", experimental = true, decay = 0.05, setback = 3)
+@CheckData(name = "ElytraL", description = "Checks for impossible elytra hovering", experimental = true, decay = 0.05f, setback = 3)
 public class ElytraL extends Check implements PostPredictionListener {
 
     private int hoverTicks = 0;

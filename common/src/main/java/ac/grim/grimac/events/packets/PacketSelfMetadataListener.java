@@ -3,6 +3,7 @@ package ac.grim.grimac.events.packets;
 import ac.grim.grimac.GrimAPI;
 import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.utils.data.SprintingState;
+import ac.grim.grimac.utils.math.GrimMath;
 import ac.grim.grimac.utils.nmsutil.WatchableIndexUtil;
 import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.event.PacketListenerAbstract;
@@ -84,7 +85,8 @@ public class PacketSelfMetadataListener extends PacketListenerAbstract {
             if (!hasSendTransaction) player.sendTransaction();
             hasSendTransaction = true;
 
-            player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get(), () -> {
+            final int transaction = player.lastTransactionSent.get();
+            player.latencyUtils.addRealTimeTask(transaction, () -> {
                 player.isSwimming = isSwimming;
                 player.lastSprinting = isSprinting;
                 if (!isSprinting) {
@@ -93,6 +95,7 @@ public class PacketSelfMetadataListener extends PacketListenerAbstract {
                 // Protect this due to players being able to get the server to spam this packet a lot
                 if (player.isGliding != isGliding) {
                     player.pointThreeEstimator.updatePlayerGliding();
+                    player.packetStateData.glidingChangeTransaction = transaction;
                 }
                 player.isGliding = isGliding;
             });
@@ -112,7 +115,9 @@ public class PacketSelfMetadataListener extends PacketListenerAbstract {
 
         if (player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_17)) {
             if (WatchableIndexUtil.getIndexValue(metadata, 7) instanceof Integer v) {
-                int ticksFrozen = v;
+                // clamping isn't vanilla, we just so it fits in a short.
+                // it only matters up to 140
+                short ticksFrozen = (short) GrimMath.clamp(v, 0, Short.MAX_VALUE);
 
                 if (!hasSendTransaction) player.sendTransaction();
                 hasSendTransaction = true;
@@ -198,15 +203,21 @@ public class PacketSelfMetadataListener extends PacketListenerAbstract {
                     player.packetStateData.cancelPendingUseAntiStick();
                 }
 
+                // A client that isn't using an item starts using what it holds when it gets this
+                Runnable startedUse = () -> {
+                    if (isActive) player.packetStateData.lastUseItem.onServerStartedUse(hand == InteractionHand.MAIN_HAND, player.inventory.getItemInHand(hand).getType());
+                };
+
                 final int markedTransaction = player.lastTransactionSent.get();
                 final int postTransaction = markedTransaction + 1;
                 final int slotAtMeta = player.packetStateData.lastSlotSelected;
 
                 player.latencyUtils.addRealTimeTask(markedTransaction, () -> {
                     // A delayed post-transaction must not disable NoSlow.
-                    if (!isActive || player.packetStateData.itemInUseHand != hand) {
+                    if (!isActive || player.packetStateData.getItemInUseHand() != hand) {
                         player.packetStateData.setSlowedByUsingItem(false);
                     }
+                    startedUse.run();
                 });
 
                 // Player has gotten this packet
@@ -214,6 +225,7 @@ public class PacketSelfMetadataListener extends PacketListenerAbstract {
                     if (player.packetStateData.metaUseSeq.get() == seq) {
                         player.packetStateData.cancelPendingMetaTimeout();
                     }
+                    startedUse.run();
 
                     // If the player hasn't overridden this packet by using or stopping using an item
                     // Vanilla update order: Receive this -> process new interacts
@@ -225,7 +237,7 @@ public class PacketSelfMetadataListener extends PacketListenerAbstract {
                         player.packetStateData.setSlowedByUsingItem(isActive);
 
                         if (isActive) {
-                            player.packetStateData.itemInUseHand = hand;
+                            player.packetStateData.setItemInUseHand(hand);
                         }
                     }
                 });

@@ -9,7 +9,7 @@ import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientInteractEntity;
 
-@CheckData(name = "FreezeAttack", description = "Hits delivered while withholding outbound packets", experimental = true, decay = 0.05, setback = 5)
+@CheckData(name = "FreezeAttack", description = "Hits delivered while withholding outbound packets", experimental = true, decay = 0.05f, setback = 5)
 public class FreezeAttack extends Check implements PacketReceiveListener {
 
     private boolean enabled = true;

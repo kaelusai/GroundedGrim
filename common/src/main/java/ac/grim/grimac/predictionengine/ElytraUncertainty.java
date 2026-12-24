@@ -67,8 +67,7 @@ public final class ElytraUncertainty {
                                                        boolean isElytraFlight) {
         if (!isElytraFlight
                 || !vector.isFireworkBoost()
-                || (!player.lastOnGround && !player.onGround)
-                || player.uncertaintyHandler.fireworksBox == null) {
+                || (!player.lastOnGround && !player.onGround)) {
             return;
         }
 

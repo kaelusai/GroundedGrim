@@ -83,7 +83,7 @@ class AirStuckCriticalBypassTest {
 
         when(player.compensatedWorld.getChunk(anyInt(), anyInt()))
                 .thenReturn(new Column(0, 0, sections, new long[sections.length], 0));
-        WrappedBlockState air = WrappedBlockState.getDefaultState(VERSION, StateTypes.AIR);
+        WrappedBlockState air = WrappedBlockState.getDefaultState(ac.grim.grimac.utils.latency.CompensatedWorld.blockVersion, StateTypes.AIR);
         when(player.compensatedWorld.getBlock(anyInt(), anyInt(), anyInt())).thenAnswer(call ->
                 blocks.getOrDefault(new Vector3i(call.getArgument(0), call.getArgument(1), call.getArgument(2)), air));
 
@@ -120,6 +120,7 @@ class AirStuckCriticalBypassTest {
         GrimPlayerFixture.set(airStuck, "verbose", new VerboseBuf());
         GrimPlayerFixture.set(airStuck, "configEnabled", true);
         GrimPlayerFixture.set(airStuck, "isEnabled", true);
+        GrimPlayerFixture.set(airStuck, "checkData", AirStuck.class.getAnnotation(ac.grim.grimac.checks.CheckData.class));
         GrimPlayerFixture.set(airStuck, "clock", (LongSupplier) () -> nowMs);
         airStuck.onReload(defaultConfig());
         doReturn(true).when(airStuck).flag(any(Verbose.Writer.class));
@@ -130,6 +131,7 @@ class AirStuckCriticalBypassTest {
         GrimPlayerFixture.set(elytraN, "verbose", new VerboseBuf());
         GrimPlayerFixture.set(elytraN, "configEnabled", true);
         GrimPlayerFixture.set(elytraN, "isEnabled", true);
+        GrimPlayerFixture.set(elytraN, "checkData", ElytraN.class.getAnnotation(ac.grim.grimac.checks.CheckData.class));
         GrimPlayerFixture.set(elytraN, "clock", (LongSupplier) () -> nowMs);
         elytraN.onReload(defaultConfig());
         doReturn(true).when(elytraN).flag(any(Verbose.Writer.class));
@@ -151,18 +153,19 @@ class AirStuckCriticalBypassTest {
     }
 
     private void block(int x, int y, int z, String state) {
+        ClientVersion blockVer = ac.grim.grimac.utils.latency.CompensatedWorld.blockVersion;
         var type = state.indexOf('[') >= 0 ? null : StateTypes.getByName(state);
         WrappedBlockState parsed = type != null
-                ? WrappedBlockState.getDefaultState(VERSION, type)
-                : WrappedBlockState.getByString(VERSION, "minecraft:" + state);
+                ? WrappedBlockState.getDefaultState(blockVer, type)
+                : WrappedBlockState.getByString(blockVer, "minecraft:" + state);
         blocks.put(new Vector3i(x, y, z), parsed);
         int sectionIndex = (y + 64) >> 4;
         if (sectionIndex >= 0 && sectionIndex < sections.length && sections[sectionIndex] == null) {
             BaseChunk section = mock(BaseChunk.class);
             sections[sectionIndex] = section;
             int baseY = (sectionIndex << 4) - 64;
-            WrappedBlockState air = WrappedBlockState.getDefaultState(VERSION, StateTypes.AIR);
-            when(section.get(eq(VERSION), anyInt(), anyInt(), anyInt(), eq(false))).thenAnswer(call ->
+            WrappedBlockState air = WrappedBlockState.getDefaultState(blockVer, StateTypes.AIR);
+            when(section.get(any(ClientVersion.class), anyInt(), anyInt(), anyInt(), eq(false))).thenAnswer(call ->
                     blocks.getOrDefault(new Vector3i(call.getArgument(1), baseY + (int) call.getArgument(2), call.getArgument(3)), air));
         }
     }

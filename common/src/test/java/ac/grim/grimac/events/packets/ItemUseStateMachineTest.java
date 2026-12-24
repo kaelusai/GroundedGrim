@@ -6,7 +6,7 @@ import ac.grim.grimac.checks.impl.badpackets.BadPacketsF;
 import ac.grim.grimac.checks.impl.badpackets.BadPacketsG;
 import ac.grim.grimac.checks.impl.badpackets.BadPacketsH;
 import ac.grim.grimac.checks.impl.badpackets.BadPacketsM;
-import ac.grim.grimac.checks.impl.elytra.ElytraC;
+import ac.grim.grimac.checks.impl.elytra.ElytraFrequency;
 import ac.grim.grimac.manager.AttackCooldownHandler;
 import ac.grim.grimac.checks.impl.movement.NoSlow;
 import ac.grim.grimac.manager.SpectateManager;
@@ -161,7 +161,7 @@ class ItemUseStateMachineTest {
         inventory.inventory.setHeldItem(apple);
         player.packetStateData.slowedByUsingItemTransaction = player.lastTransactionReceived.get();
         player.packetStateData.setSlowedByUsingItem(true);
-        player.packetStateData.itemInUseHand = InteractionHand.MAIN_HAND;
+        player.packetStateData.setItemInUseHand(InteractionHand.MAIN_HAND);
 
         int markedTx = sendSetPlayerInventoryNoAck(0, sword);
         ack(markedTx);
@@ -272,7 +272,7 @@ class ItemUseStateMachineTest {
         player.packetStateData.setSlowedByUsingItem(true);
         PacketSendEvent gameState = mockSendEvent(PacketType.Play.Server.CHANGE_GAME_STATE,
                 new WrapperPlayServerChangeGameState(WrapperPlayServerChangeGameState.Reason.CHANGE_GAME_MODE, GameMode.SPECTATOR.getId()));
-        new PacketChangeGameState(player).onPacketSend(gameState);
+        new PacketChangeGameState(player).onPreViaPacketSend(gameState);
         ack(player.lastTransactionSent.get());
         assertEquals(GameMode.SPECTATOR, player.gamemode);
         assertFalse(player.packetStateData.isSlowedByUsingItem());
@@ -294,7 +294,7 @@ class ItemUseStateMachineTest {
         when(player.checkManager.get(BadPacketsF.class)).thenReturn(mock(BadPacketsF.class));
         when(player.checkManager.get(BadPacketsG.class)).thenReturn(mock(BadPacketsG.class));
         when(player.checkManager.get(BadPacketsH.class)).thenReturn(mock(BadPacketsH.class));
-        when(player.checkManager.get(ElytraC.class)).thenReturn(mock(ElytraC.class));
+        when(player.checkManager.get(ElytraFrequency.class)).thenReturn(mock(ElytraFrequency.class));
 
         SpectateManager originalSpectate = GrimAPI.INSTANCE.getSpectateManager();
         SpectateManager spectate = mock(SpectateManager.class);

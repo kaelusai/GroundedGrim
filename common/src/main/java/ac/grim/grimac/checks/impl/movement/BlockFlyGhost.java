@@ -12,7 +12,7 @@ import org.jetbrains.annotations.NotNull;
 // Delayed acknowledgments can leave predicted blocks solid in the player's world cache.
 // Track unconfirmed placements to detect support over server-side air.
 @CheckData(name = "BlockFlyGhost", stableKey = "grim.movement.block_fly_ghost",
-        description = "Stood on placements the server never confirmed", experimental = true, decay = 0.05)
+        description = "Stood on placements the server never confirmed", experimental = true, decay = 0.05f)
 public class BlockFlyGhost extends Check implements PostPredictionListener {
     private static final Verbose V = Verbose.of("ticks={sint}, ping={sint}ms");
 
