@@ -1,33 +1,74 @@
 package ac.grim.grimac.checks.impl.elytra;
 
+import ac.grim.grimac.api.config.ConfigManager;
+import ac.grim.grimac.api.storage.verbose.Verbose;
 import ac.grim.grimac.checks.Check;
 import ac.grim.grimac.checks.CheckData;
-import ac.grim.grimac.checks.impl.movement.AirStuck;
+import ac.grim.grimac.checks.impl.movement.FallDistancePolicy;
+import ac.grim.grimac.checks.impl.movement.StallDebtTracker;
+import ac.grim.grimac.checks.impl.movement.StallDescentEngine;
+import ac.grim.grimac.checks.impl.movement.StallDescentEngine.DescentRequest;
+import ac.grim.grimac.checks.impl.movement.StallDescentEngine.DescentResult;
+import ac.grim.grimac.checks.impl.movement.StallDescentEngine.DescentStatus;
+import ac.grim.grimac.checks.impl.movement.StallDescentEngine.ScheduleRequest;
+import ac.grim.grimac.checks.impl.movement.StallDescentTicket;
+import ac.grim.grimac.checks.impl.movement.StallExemptions;
 import ac.grim.grimac.checks.type.PacketReceiveListener;
+import ac.grim.grimac.manager.SetbackTeleportUtil;
 import ac.grim.grimac.player.GrimPlayer;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
+import com.github.retrooper.packetevents.protocol.ConnectionState;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
+import com.github.retrooper.packetevents.protocol.packettype.PacketTypeCommon;
 import com.github.retrooper.packetevents.protocol.player.ClientVersion;
-import com.github.retrooper.packetevents.protocol.potion.PotionTypes;
 import com.github.retrooper.packetevents.util.Vector3d;
-import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientInteractEntity;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerFlying;
+import org.jetbrains.annotations.Nullable;
 
-@CheckData(name = "ElytraN", description = "Repeated elytra reactivation without movement", setback = 0)
+import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
+import java.util.function.LongSupplier;
+
+@CheckData(name = "ElytraN", stableKey = "grim.elytra.stall",
+        description = "Repeated elytra reactivation without movement", setback = 0)
 public class ElytraN extends Check implements PacketReceiveListener {
-    private static final long STALL_MS = 1000;
-    private static final long CORRECTION_INTERVAL_MS = 1000;
+    private static final long STALL_MS = 1000L;
+    private static final int GLIDING_STALL_MS = 2000;
+    private static final int MOVE_CREDIT_MS = 100;
+    private static final double MAX_STEP_BLOCKS = 32.0;
+    private static final long CORRECTION_INTERVAL_MS = 1000L;
+    private static final long FLOOR_ABORT_RETRY_MS = 250L;
+    private static final double MIN_TPS = 17.5;
+    private static final int MAX_PING_MS = 1000;
     private static final double MOVEMENT_DISTANCE_SQUARED = 0.01 * 0.01;
+    private static final double ACTIVATION_RESET_DISTANCE_SQUARED = 0.25 * 0.25;
 
-    private long lastMovementTime = System.currentTimeMillis();
-    private Vector3d anchor;
-    private int activationsWithoutMovement;
-    private long lastActivationTime;
+    private static final int KIND_REACTIVATION = 0;
+    private static final int KIND_STALL = 1;
+
+    private static final Verbose V = Verbose
+            .of("acts={uint}, noMove={ulong}ms")
+            .or("elytra stall");
+
+    private static final AtomicIntegerFieldUpdater<ElytraN> WORLD_EPOCH_UPDATER =
+            AtomicIntegerFieldUpdater.newUpdater(ElytraN.class, "worldEpoch");
+
+    // Left uninitialized because Check.<init> runs onReload() before subclass field initializers.
+    private LongSupplier clock;
+    private volatile int worldEpoch;
+    private volatile @Nullable StallDescentTicket activeTicket;
     private volatile boolean blockingHits;
     private volatile boolean fallDistanceReset;
+
+    private StallDebtTracker debt;
+    private long lastMovementTime;
+    private Vector3d anchor;
+    private Vector3d activationAnchor;
+    private int activationsWithoutMovement;
+    private long lastActivationTime;
     private long stallStartedAt;
     private long lastCorrectionTime;
     private long lastFlagTime;
+    private boolean wasGlidingInCheck;
 
     public ElytraN(GrimPlayer player) {
         super(player);
@@ -39,119 +80,295 @@ public class ElytraN extends Check implements PacketReceiveListener {
     }
 
     @Override
+    public void onReload(ConfigManager config) {
+        cancelActiveTicket();
+        resetMovement(nowMs());
+    }
+
+    @Override
     public void onPacketReceive(PacketReceiveEvent event) {
-        if (blockingHits && isExempt()) {
-            blockingHits = false;
-            fallDistanceReset = false;
-            resetMovement();
+        if (event.getConnectionState() != ConnectionState.PLAY) {
+            resetMovement(nowMs());
             return;
         }
-        if (WrapperPlayClientPlayerFlying.isFlying(event.getPacketType())) {
-            if (event.isCancelled()) return;
-            if (player.packetStateData.lastPacketWasTeleport) {
-                if (fallDistanceReset) {
-                    blockingHits = false;
-                    fallDistanceReset = false;
-                    resetMovement();
-                } else if (anchor == null || anchor.distanceSquared(new Vector3d(player.x, player.y, player.z)) > MOVEMENT_DISTANCE_SQUARED) {
-                    resetMovement();
-                }
-            } else {
-                WrapperPlayClientPlayerFlying flying = new WrapperPlayClientPlayerFlying(event);
-                if (flying.hasPositionChanged()) {
-                    Vector3d position = flying.getLocation().getPosition();
-                    if (anchor == null || position.distanceSquared(anchor) > MOVEMENT_DISTANCE_SQUARED) {
-                        lastMovementTime = System.currentTimeMillis();
-                        activationsWithoutMovement = 0;
-                        anchor = position;
+        if (!isCheckEnabledForPlayer()) return;
+        boolean validTx = StallExemptions.isValidCancelledTransaction(player, event);
+        if (event.isCancelled() && !validTx) return;
+
+        long now = nowMs();
+        if (lastMovementTime == 0L) lastMovementTime = now;
+        tracker().ensureInitialized(now);
+
+        boolean blocked = blockingHits;
+        if (blocked && isExempt(true)) {
+            clearHitLock(now);
+            return;
+        }
+
+        handleGlidingTransition(now);
+
+        PacketTypeCommon type = event.getPacketType();
+        boolean isFlying = WrapperPlayClientPlayerFlying.isFlying(type);
+        boolean isTeleportConfirm = type == PacketType.Play.Client.TELEPORT_CONFIRM;
+        if (isFlying || isTeleportConfirm) {
+            if (player.packetStateData.lastPacketWasOnePointSeventeenDuplicate) return;
+            handleMovementOrTeleport(event, type, isFlying, now);
+        } else if (player.isGliding) {
+            tracker().recordInbound(type, now, player.lastTransactionReceived.get());
+        }
+
+        checkSustainedGlidingStall(now);
+
+        if (!blockingHits || !shouldModifyPackets()) return;
+        if (StallExemptions.isAttackPacket(event)) event.setCancelled(true);
+        correctStall(now);
+    }
+
+    private void handleGlidingTransition(long now) {
+        if (player.isGliding && !wasGlidingInCheck) {
+            wasGlidingInCheck = true;
+            tracker().reset(now);
+        } else if (!player.isGliding && wasGlidingInCheck) {
+            wasGlidingInCheck = false;
+            if (!blockingHits) {
+                tracker().reset(now);
+            }
+        }
+    }
+
+    private void handleMovementOrTeleport(PacketReceiveEvent event, PacketTypeCommon type, boolean isFlying, long now) {
+        if (player.packetStateData.lastPacketWasTeleport) {
+            if (fallDistanceReset) {
+                clearHitLock(now);
+            } else if (anchor == null || anchor.distanceSquared(new Vector3d(player.x, player.y, player.z)) > MOVEMENT_DISTANCE_SQUARED) {
+                cancelActiveTicket();
+                resetMovement(now);
+            }
+            return;
+        }
+
+        if (StallExemptions.hasPendingSetbackBlock(player)) {
+            if (isFlying && player.isGliding) {
+                tracker().recordInbound(type, now, player.lastTransactionReceived.get());
+            }
+            return;
+        }
+
+        boolean packetOnGround = false;
+        if (isFlying) {
+            WrapperPlayClientPlayerFlying flying = new WrapperPlayClientPlayerFlying(event);
+            packetOnGround = flying.isOnGround();
+            if (flying.hasPositionChanged()) {
+                Vector3d position = flying.getLocation().getPosition();
+                if (player.isGliding) {
+                    if (tracker().onPosition(position.x, position.y, position.z, now, GLIDING_STALL_MS, MOVE_CREDIT_MS)) {
+                        cancelActiveTicket();
                     }
                 }
-            }
-            if ((blockingHits || activationsWithoutMovement > 0)
-                    && player.onGround && player.lastOnGround && player.fallDistance == 0
-                    && player.checkManager.get(AirStuck.class).hasGroundSupport()) {
-                blockingHits = false;
-                fallDistanceReset = false;
-                resetMovement();
+                if (anchor == null) {
+                    anchor = position;
+                    activationAnchor = position;
+                    lastMovementTime = now;
+                } else if (position.distanceSquared(anchor) > MOVEMENT_DISTANCE_SQUARED) {
+                    lastMovementTime = now;
+                    anchor = position;
+                    cancelActiveTicket();
+                    if (activationAnchor == null || position.distanceSquared(activationAnchor) > ACTIVATION_RESET_DISTANCE_SQUARED) {
+                        activationsWithoutMovement = 0;
+                        activationAnchor = position;
+                    }
+                }
+            } else if (player.isGliding) {
+                tracker().recordInbound(type, now, player.lastTransactionReceived.get());
             }
         }
 
-        if (!blockingHits || !shouldModifyPackets()) return;
-        if (isAttack(event)) event.setCancelled(true);
-        correctStall();
+        boolean blocked = blockingHits;
+        if ((blocked || activationsWithoutMovement > 0)
+                && packetOnGround
+                && player.onGround && player.lastOnGround && player.fallDistance == 0
+                && StallDescentEngine.hasGroundSupport(player)) {
+            clearHitLock(now);
+        }
+    }
+
+    private void checkSustainedGlidingStall(long now) {
+        if (blockingHits || !player.isGliding) return;
+        if (StallExemptions.isPendingInFlightSetback(player)) {
+            tracker().reset(now);
+            return;
+        }
+
+        double tps = StallExemptions.getServerTps();
+        if (!Double.isNaN(tps) && tps < MIN_TPS) {
+            tracker().reset(now);
+            return;
+        }
+
+        long effectiveLimitMs = StallExemptions.effectiveMaxMs(GLIDING_STALL_MS, MAX_PING_MS, player.getTransactionPing());
+        long debtMs = tracker().accrue(now, (int) Math.min(Integer.MAX_VALUE, effectiveLimitMs), player.lastTransactionSent.get());
+        if (debtMs <= effectiveLimitMs || !tracker().hasInboundProof()) return;
+
+        if (isExempt(false)) {
+            resetMovement(now);
+            return;
+        }
+        if (!flag(V.write(verbose(), KIND_STALL)) || !shouldModifyPackets()) return;
+        blockingHits = true;
+        stallStartedAt = now - debtMs;
+        lastFlagTime = now;
+        player.resyncGlidingState();
+        correctStall(now);
     }
 
     // Called before PacketEntityAction changes Grim's gliding state.
     public boolean onStartGliding(PacketReceiveEvent event) {
-        if (!isApplicable()) return false;
-        long now = System.currentTimeMillis();
-        if (anchor == null) anchor = new Vector3d(player.x, player.y, player.z);
-        if (!blockingHits && player.getSetbackTeleportUtil().shouldBlockMovement()) return false;
-        if (isExempt()) {
-            blockingHits = false;
-            fallDistanceReset = false;
-            resetMovement();
+        if (!isApplicable() || !isCheckEnabledForPlayer()) return false;
+        long now = nowMs();
+        if (lastMovementTime == 0L) lastMovementTime = now;
+        if (anchor == null) {
+            anchor = new Vector3d(player.x, player.y, player.z);
+            activationAnchor = anchor;
+        }
+
+        boolean blocked = blockingHits;
+        if (!blocked && StallExemptions.isPendingInFlightSetback(player)) return false;
+        if (isExempt(blocked)) {
+            clearHitLock(now);
             return false;
         }
-        if (!blockingHits) {
-            if (now - lastActivationTime >= 50) {
+
+        if (!blocked) {
+            if (now - lastActivationTime >= 50L) {
                 activationsWithoutMovement = Math.min(activationsWithoutMovement + 1, 3);
                 lastActivationTime = now;
             }
-            if (activationsWithoutMovement < 3
-                    || now - lastMovementTime <= STALL_MS) return false;
-            if (!flagAndAlert("acts=" + activationsWithoutMovement + " noMove="
-                    + (now - lastMovementTime) + "ms") || !shouldModifyPackets()) return false;
+            if (activationsWithoutMovement < 3 || now - lastMovementTime <= STALL_MS) return false;
+            long noMoveMs = Math.max(0L, now - lastMovementTime);
+            if (!flag(V.write(verbose(), KIND_REACTIVATION).uint(activationsWithoutMovement).ulong(noMoveMs))
+                    || !shouldModifyPackets()) {
+                return false;
+            }
             blockingHits = true;
             stallStartedAt = lastMovementTime;
             lastFlagTime = now;
         } else if (now - lastFlagTime >= CORRECTION_INTERVAL_MS) {
-            if (!flagAndAlert("elytra stall")) return false;
+            if (!flag(V.write(verbose(), KIND_STALL))) return false;
             lastFlagTime = now;
         }
 
         if (!shouldModifyPackets()) return false;
         event.setCancelled(true);
         player.resyncGlidingState();
-        correctStall();
+        correctStall(now);
         return true;
     }
 
-    private boolean isExempt() {
-        return (!blockingHits && (player.onGround || player.lastOnGround) && player.checkManager.get(AirStuck.class).hasGroundSupport())
-                || player.isFlying || player.inVehicle()
-                || player.isClimbing || player.isInBed || !player.hasGravity || player.gravity <= 0
-                || player.wasTouchingWater || player.wasTouchingLava || player.compensatedEntities.self.isDead
-                || player.stuckSpeedMultiplier.getY() < 0.99
-                || player.compensatedEntities.getPotionLevelForPlayer(PotionTypes.LEVITATION).isPresent()
-                || player.compensatedEntities.getPotionLevelForPlayer(PotionTypes.SLOW_FALLING).isPresent()
-                || !player.getSetbackTeleportUtil().hasAcceptedSpawnTeleport
-                || System.currentTimeMillis() - player.joinTime < 5000;
+    public void onRespawnRegionThread() {
+        WORLD_EPOCH_UPDATER.incrementAndGet(this);
+        cancelActiveTicket();
     }
 
-    private void correctStall() {
-        long now = System.currentTimeMillis();
+    public void onRespawnNetty() {
+        wasGlidingInCheck = false;
+        clearHitLock(nowMs());
+    }
+
+    public void onDeath() {
+        wasGlidingInCheck = false;
+        clearHitLock(nowMs());
+    }
+
+    private boolean isExempt(boolean currentlyBlocking) {
+        if (player.inVehicle()) return true;
+        if (!currentlyBlocking && (player.onGround || player.lastOnGround)
+                && StallDescentEngine.hasGroundSupport(player)) {
+            return true;
+        }
+        return StallExemptions.isCommonExempt(player);
+    }
+
+    private void correctStall(long now) {
         if (now - lastCorrectionTime < CORRECTION_INTERVAL_MS) return;
         lastCorrectionTime = now;
-        // Position updates and same-position resyncs do not discard the server fall distance
-        // used by mace smash attacks, so keep blocking hits until correction is acknowledged.
-        if (shouldSetback()) {
-            player.checkManager.get(AirStuck.class).correctElytraStall(now - stallStartedAt,
-                    () -> blockingHits && shouldModifyPackets() && shouldSetback() && !isExempt(),
-                    () -> fallDistanceReset = true);
+        if (!shouldSetback() || StallExemptions.isPendingInFlightSetback(player) || player.platformPlayer == null) {
+            return;
+        }
+
+        Vector3d startPos = StallExemptions.resolveDescentStart(player);
+        double drop = Math.min(
+                StallDescentEngine.maxDrop(Math.max(50L, now - stallStartedAt), StallExemptions.effectiveGravity(player)),
+                MAX_STEP_BLOCKS);
+        DescentResult result = StallDescentEngine.findDescent(player, startPos, new DescentRequest(drop, false, true));
+
+        Vector3d effectiveStart = startPos;
+        Vector3d alternateServerStart = null;
+        if (result.status() == DescentStatus.DEEP_CLIP || result.status() == DescentStatus.FLOOR_PENETRATION) {
+            SetbackTeleportUtil.SetbackPosWithVector lkg = player.getSetbackTeleportUtil() != null
+                    ? player.getSetbackTeleportUtil().lastKnownGoodPosition : null;
+            if (lkg != null && lkg.getPos() != null) {
+                effectiveStart = lkg.getPos();
+                alternateServerStart = startPos;
+                result = StallDescentEngine.findDescent(player, effectiveStart, new DescentRequest(drop, false, true));
+            }
+            if (result.status() != DescentStatus.FOUND) {
+                if (player.getSetbackTeleportUtil() != null) {
+                    player.getSetbackTeleportUtil().executeViolationSetback();
+                }
+                return;
+            }
+        }
+        if (result.status() != DescentStatus.FOUND) return;
+
+        cancelActiveTicket();
+        ScheduleRequest request = new ScheduleRequest(
+                effectiveStart, result, worldEpoch, FallDistancePolicy.ELYTRA_ANTI_MACE,
+                () -> fallDistanceReset = true,
+                () -> player.runSafely(this::onFloorAborted),
+                alternateServerStart);
+        activeTicket = StallDescentEngine.scheduleDescent(player, request, () -> worldEpoch, this::canCorrectAtomic);
+    }
+
+    private void onFloorAborted() {
+        lastCorrectionTime = Math.min(lastCorrectionTime, nowMs() - CORRECTION_INTERVAL_MS + FLOOR_ABORT_RETRY_MS);
+    }
+
+    private boolean canCorrectAtomic() {
+        return blockingHits && isCheckEnabledForPlayer() && shouldModifyPackets() && shouldSetback();
+    }
+
+    private void clearHitLock(long now) {
+        blockingHits = false;
+        fallDistanceReset = false;
+        cancelActiveTicket();
+        resetMovement(now);
+    }
+
+    private void resetMovement(long now) {
+        lastMovementTime = now;
+        activationsWithoutMovement = 0;
+        lastActivationTime = 0L;
+        tracker().reset(now);
+        if (player != null) {
+            anchor = new Vector3d(player.x, player.y, player.z);
+            activationAnchor = anchor;
         }
     }
 
-    private void resetMovement() {
-        lastMovementTime = System.currentTimeMillis();
-        activationsWithoutMovement = 0;
-        lastActivationTime = 0;
-        anchor = new Vector3d(player.x, player.y, player.z);
+    private StallDebtTracker tracker() {
+        if (debt == null) debt = new StallDebtTracker();
+        return debt;
     }
 
-    private static boolean isAttack(PacketReceiveEvent event) {
-        if (event.getPacketType() == PacketType.Play.Client.ATTACK) return true;
-        return event.getPacketType() == PacketType.Play.Client.INTERACT_ENTITY
-                && new WrapperPlayClientInteractEntity(event).getAction() == WrapperPlayClientInteractEntity.InteractAction.ATTACK;
+    private void cancelActiveTicket() {
+        StallDescentTicket ticket = activeTicket;
+        if (ticket != null) {
+            ticket.cancel();
+            activeTicket = null;
+        }
+    }
+
+    private long nowMs() {
+        return clock != null ? clock.getAsLong() : System.nanoTime() / 1_000_000L;
     }
 }

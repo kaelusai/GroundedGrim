@@ -5,6 +5,7 @@ import ac.grim.grimac.api.event.events.GrimPlayerSetbackEvent;
 import ac.grim.grimac.api.event.events.GrimTeleportEvent;
 import ac.grim.grimac.checks.GrimProcessor;
 import ac.grim.grimac.checks.impl.badpackets.BadPacketsN;
+import ac.grim.grimac.checks.impl.movement.NoSlow;
 import ac.grim.grimac.checks.type.PostPredictionListener;
 import ac.grim.grimac.platform.api.entity.GrimEntity;
 import ac.grim.grimac.player.GrimPlayer;
@@ -87,6 +88,13 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
 
         // We must first check if the player has accepted their setback
         // If the setback isn't complete, then this position is illegitimate
+        NoSlow noSlow = player.checkManager != null ? player.checkManager.getNoSlow() : null;
+        if (predictionComplete.getData() != null && (predictionComplete.getData().isTeleport() || predictionComplete.getData().getSetback() != null)) {
+            if (noSlow != null) {
+                noSlow.clampBufferOnReset();
+            }
+        }
+
         if (predictionComplete.getData().getSetback() != null) {
             // The player needs to now wait for their vehicle to go into the right place before getting back in
             if (cheatVehicleInterpolationDelay > 0) cheatVehicleInterpolationDelay = 10;
@@ -97,8 +105,9 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
 
             if (!blockOffsets) {
                 double offset = predictionComplete.getOffset();
+                boolean noSlowDirty = noSlow != null && noSlow.wasDirtyLastTick();
 
-                if (offset < safePositionThreshold) {
+                if (offset < safePositionThreshold && !noSlowDirty) {
                     lastKnownGoodPosition = new SetbackPosWithVector(
                         new Vector3d(player.x, player.y, player.z), afterTickFriction);
                 } else if (lastKnownGoodPosition != null && !player.isFlying) {

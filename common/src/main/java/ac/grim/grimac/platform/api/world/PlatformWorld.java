@@ -17,4 +17,8 @@ public interface PlatformWorld {
     PlatformChunk getChunkAt(int currChunkX, int currChunkZ);
 
     boolean isLoaded();
+
+    default boolean isOwnedByCurrentRegion(int chunkX, int chunkZ) {
+        return true;
+    }
 }

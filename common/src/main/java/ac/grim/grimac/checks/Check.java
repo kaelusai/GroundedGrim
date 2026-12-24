@@ -45,21 +45,21 @@ public class Check extends GrimProcessor implements AbstractCheck {
     private final double defaultDecay;
     private final double defaultSetbackVL;
 
-    private boolean experimentalOverride;
+    private volatile boolean experimentalOverride;
     // checks.yml kill-switch (checks.<configName>.enabled, default true). Fully gates flag() + shouldModifyPackets().
-    private boolean configEnabled = true;
+    private volatile boolean configEnabled = true;
 
     // configurable
     private @NotNull String displayName;
     private @NotNull String description;
     private double decay;
     private double setbackVL;
-    @Setter private boolean isEnabled;
+    @Setter private volatile boolean isEnabled;
 
     // permissions
-    private boolean exemptPermission;
-    private boolean noSetbackPermission;
-    private boolean noModifyPacketPermission;
+    private volatile boolean exemptPermission;
+    private volatile boolean noSetbackPermission;
+    private volatile boolean noModifyPacketPermission;
 
     public Check(final @NotNull GrimPlayer player) {
         super(player, false);
@@ -82,6 +82,14 @@ public class Check extends GrimProcessor implements AbstractCheck {
         this.displayName = this.checkName;
 
         reload();
+    }
+
+    protected final boolean isCheckEnabledForPlayer() {
+        return configEnabled
+                && isEnabled
+                && !player.disableGrim
+                && (!experimental || player.isExperimentalChecks() || experimentalOverride)
+                && !exemptPermission;
     }
 
     public boolean shouldModifyPackets() {

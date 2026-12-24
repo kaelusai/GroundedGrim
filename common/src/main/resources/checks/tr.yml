@@ -34,8 +34,29 @@ checks:
 
   # ======== Movement ========
   AirStuck:
-    enabled: true   # experimental
-    # tunables for this check currently live in config.yml (section: AirStuck)
+    enabled: true
+    # Ticks without valid movement before flagging (20 ticks = 1 second).
+    max-ticks: 40
+    # Cooldown (ticks) between violation flags.
+    flag-cooldown-ticks: 60
+    # Interval (ticks) between bounded descent steps while stalled.
+    step-interval-ticks: 20
+    # Maximum vertical distance (blocks) per single descent step.
+    max-step-blocks: 12.0
+    # Allow bounded descent over the void (down to minHeight - 64).
+    allow-void-descent: true
+    # Require inbound non-movement packets during stall to avoid flagging full lag bursts.
+    require-inbound-proof: true
+    # Minimum server TPS required to flag (ignored on platforms reporting NaN such as Folia).
+    min-tps: 17.5
+    # Maximum player transaction ping (ms) allowed for flagging.
+    max-ping: 1000
+    # Opt-in ticker for complete socket freezes (ticks), -1 disables it by default.
+    socket-freeze-ticks: -1
+    # Movement credit (ms) drained per valid movement tick in the stall leaky bucket.
+    move-credit-ms: 100
+    # Emit debug information for AirStuck decisions.
+    debug: false
   BlockFlyGhost:
     enabled: true   # experimental
     # tunables for this check currently live in config.yml (section: BlockFlyGhost)

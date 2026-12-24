@@ -1,46 +1,68 @@
 package ac.grim.grimac.checks.impl.movement;
 
-import ac.grim.grimac.GrimAPI;
 import ac.grim.grimac.api.config.ConfigManager;
+import ac.grim.grimac.api.storage.verbose.Verbose;
 import ac.grim.grimac.checks.Check;
 import ac.grim.grimac.checks.CheckData;
+import ac.grim.grimac.checks.impl.movement.StallDescentEngine.DescentRequest;
+import ac.grim.grimac.checks.impl.movement.StallDescentEngine.DescentResult;
+import ac.grim.grimac.checks.impl.movement.StallDescentEngine.DescentStatus;
+import ac.grim.grimac.checks.impl.movement.StallDescentEngine.ScheduleRequest;
 import ac.grim.grimac.checks.type.PacketReceiveListener;
+import ac.grim.grimac.manager.SetbackTeleportUtil;
 import ac.grim.grimac.player.GrimPlayer;
-import ac.grim.grimac.platform.api.world.PlatformWorld;
 import ac.grim.grimac.utils.anticheat.LogUtil;
-import ac.grim.grimac.utils.chunks.Column;
 import ac.grim.grimac.utils.collisions.datatypes.SimpleCollisionBox;
-import ac.grim.grimac.utils.math.Location;
-import ac.grim.grimac.utils.nmsutil.Collisions;
-import ac.grim.grimac.utils.nmsutil.GetBoundingBox;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
-import com.github.retrooper.packetevents.protocol.potion.PotionTypes;
-import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerFlying;
+import com.github.retrooper.packetevents.protocol.ConnectionState;
+import com.github.retrooper.packetevents.protocol.packettype.PacketType;
+import com.github.retrooper.packetevents.protocol.packettype.PacketTypeCommon;
 import com.github.retrooper.packetevents.util.Vector3d;
-import com.github.retrooper.packetevents.util.Vector3i;
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerFlying;
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientVehicleMove;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
+import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 
-@CheckData(name = "AirStuck", description = "Checks for players freezing in air without position packets", experimental = true)
+@CheckData(name = "AirStuck", stableKey = "grim.movement.air_stuck",
+        description = "Checks for players freezing in air without position packets")
 public class AirStuck extends Check implements PacketReceiveListener {
 
-    private static final double MIN_REAL_DISTANCE_SQ = 0.01 * 0.01;
+    private static final long FLOOR_ABORT_RETRY_MS = 250L;
+    private static final double MAX_ELYTRA_STEP_BLOCKS = 32.0;
 
-    private long lastPositionTime = System.currentTimeMillis();
-    private long lastSimTime = 0;
-    private long lastFlagTime = 0;
-    private double anchorX = Double.NaN;
-    private double anchorY = Double.NaN;
-    private double anchorZ = Double.NaN;
-    private boolean enabled = true;
-    private int maxMs = 2000;
-    private int flagCooldownMs = 3000;
-    private boolean debug = false;
+    private static final int MODE_GROUND = 0;
+    private static final int MODE_STEP = 1;
+    private static final int MODE_VOID = 2;
+    private static final int MODE_SETBACK = 3;
+
+    private static final Verbose V = Verbose
+            .of("ms={ulong}, drop={f64:%.1f}, y={f64:%.1f}, mode=ground")
+            .or("ms={ulong}, drop={f64:%.1f}, y={f64:%.1f}, mode=step")
+            .or("ms={ulong}, drop={f64:%.1f}, y={f64:%.1f}, mode=void")
+            .or("ms={ulong}, drop={f64:%.1f}, y={f64:%.1f}, mode=setback");
+
+    private static final AtomicIntegerFieldUpdater<AirStuck> WORLD_EPOCH_UPDATER =
+            AtomicIntegerFieldUpdater.newUpdater(AirStuck.class, "worldEpoch");
+
+    // Config fields have no subclass initializers because Check.<init> runs onReload() first.
+    private volatile boolean enabled;
+    private volatile AirStuckConfig cfg;
+
+    // Left uninitialized for the same Check.<init> onReload() ordering (nowMs falls back to nanoTime).
+    private LongSupplier clock;
+    private volatile int worldEpoch;
+    private volatile @Nullable StallDescentTicket activeTicket;
+    private volatile boolean blockingStallHits;
+    private volatile boolean pollCheckScheduled;
+
+    private StallDebtTracker debt;
+    private long lastFlagMs;
+    private long lastStepMs;
+    private boolean wasGlidingInCheck;
 
     public AirStuck(GrimPlayer player) {
         super(player);
@@ -48,208 +70,364 @@ public class AirStuck extends Check implements PacketReceiveListener {
 
     @Override
     public void onReload(ConfigManager config) {
-        enabled = config.getBooleanElse("AirStuck.enabled", true);
-        maxMs = config.getIntElse("AirStuck.max-ticks", 40) * 50;
-        flagCooldownMs = config.getIntElse("AirStuck.flag-cooldown-ticks", 60) * 50;
-        debug = config.getBooleanElse("AirStuck.debug", false);
+        AirStuckConfig loaded = AirStuckConfig.load(config);
+        cfg = loaded;
+        enabled = loaded.enabled();
+        cancelActiveTicket();
+        tracker().reset(nowMs());
     }
 
     @Override
     public void onPacketReceive(PacketReceiveEvent event) {
-        if (!enabled) return;
+        if (event.getConnectionState() != ConnectionState.PLAY) {
+            if (debt != null) debt.reset(nowMs());
+            return;
+        }
+        if (!isCheckEnabledForPlayer() || !enabled) return;
+        boolean validTx = StallExemptions.isValidCancelledTransaction(player, event);
+        if (event.isCancelled() && !validTx) return;
+        player.lastAnyPacketNanos = System.nanoTime();
+        if (player.packetStateData.lastPacketWasOnePointSeventeenDuplicate) return;
 
-        if (WrapperPlayClientPlayerFlying.isFlying(event.getPacketType())) {
-            if (player.packetStateData.lastPacketWasTeleport) {
-                lastPositionTime = System.currentTimeMillis();
-                anchorX = Double.NaN;
+        long now = nowMs();
+        tracker().ensureInitialized(now);
+
+        if (blockingStallHits && StallExemptions.isAttackPacket(event)) {
+            if (StallExemptions.isCommonExempt(player)) {
+                clearHitLockAndState(now);
                 return;
             }
-            WrapperPlayClientPlayerFlying flying = new WrapperPlayClientPlayerFlying(event);
-            if (flying.hasPositionChanged()) {
-                double x = flying.getLocation().getX();
-                double y = flying.getLocation().getY();
-                double z = flying.getLocation().getZ();
-                if (Double.isNaN(anchorX)) {
-                    anchorX = x;
-                    anchorY = y;
-                    anchorZ = z;
-                }
-                double dx = x - anchorX, dy = y - anchorY, dz = z - anchorZ;
-                if (dx * dx + dy * dy + dz * dz > MIN_REAL_DISTANCE_SQ) {
-                    lastPositionTime = System.currentTimeMillis();
-                    anchorX = x;
-                    anchorY = y;
-                    anchorZ = z;
+            if (shouldModifyPackets()) event.setCancelled(true);
+        }
+
+        handleGlidingTransition(now);
+
+        PacketTypeCommon type = event.getPacketType();
+        boolean isFlying = WrapperPlayClientPlayerFlying.isFlying(type);
+        boolean isTeleportConfirm = type == PacketType.Play.Client.TELEPORT_CONFIRM;
+        boolean isVehicleMove = type == PacketType.Play.Client.VEHICLE_MOVE;
+        if (isFlying || isTeleportConfirm || isVehicleMove) {
+            if (handleMovementOrTeleport(event, type, isFlying, isVehicleMove, now)) return;
+        } else {
+            tracker().recordInbound(type, now, player.lastTransactionReceived.get());
+        }
+
+        checkTimeout(now);
+    }
+
+    private void handleGlidingTransition(long now) {
+        if (player.isGliding && !wasGlidingInCheck) {
+            wasGlidingInCheck = true;
+            cancelActiveTicket();
+            tracker().reset(now);
+        } else if (!player.isGliding && wasGlidingInCheck) {
+            wasGlidingInCheck = false;
+        }
+    }
+
+    private boolean handleMovementOrTeleport(PacketReceiveEvent event, PacketTypeCommon type,
+                                             boolean isFlying, boolean isVehicleMove, long now) {
+        if (player.packetStateData.lastPacketWasTeleport) {
+            cancelActiveTicket();
+            tracker().reset(now);
+            return true;
+        }
+        if (StallExemptions.hasPendingSetbackBlock(player)) {
+            if (isFlying || isVehicleMove) {
+                tracker().recordInbound(type, now, player.lastTransactionReceived.get());
+            }
+            return false;
+        }
+        if (isVehicleMove) {
+            if (StallExemptions.isPlayerControlledFallingVehicle(player)) {
+                Vector3d pos = new WrapperPlayClientVehicleMove(event).getPosition();
+                if (tracker().onPosition(pos.getX(), pos.getY(), pos.getZ(), now, config())) {
+                    cancelActiveTicket();
                 }
             }
+            return false;
         }
-
-        checkTimeout();
+        if (isFlying && !shouldSkipMovementUpdate()) {
+            WrapperPlayClientPlayerFlying flying = new WrapperPlayClientPlayerFlying(event);
+            if (flying.hasPositionChanged()) {
+                var loc = flying.getLocation();
+                if (tracker().onPosition(loc.getX(), loc.getY(), loc.getZ(), now, config())) {
+                    cancelActiveTicket();
+                }
+            } else {
+                tracker().recordInbound(type, now, player.lastTransactionReceived.get());
+            }
+            tryReleaseHitLock(flying.isOnGround());
+        }
+        return false;
     }
 
-    private void checkTimeout() {
-        long now = System.currentTimeMillis();
-        long elapsed = now - lastPositionTime;
+    private void checkTimeout(long now) {
+        StallDebtTracker t = tracker();
+        if (!t.tryBeginSimTick(now)) return;
 
-        if (elapsed <= maxMs || isExempt()) return;
-
-        if (now - lastSimTime < 50) return;
-        lastSimTime = now;
-
-        if (now - lastFlagTime < flagCooldownMs) return;
-
-        Vector3d landing = findLanding(maxDrop(elapsed));
-
-        if (debug) {
-            LogUtil.info(String.format("[AirStuck] %s startY=%.2f landing=%s",
-                    player.getName(), player.y, landing));
+        if (isExempt()) {
+            if (StallExemptions.isCommonExempt(player)) {
+                clearHitLockAndState(now);
+            } else {
+                cancelActiveTicket();
+                t.reset(now);
+            }
+            return;
         }
 
-        if (landing == null || player.platformPlayer == null) return;
+        AirStuckConfig c = config();
+        double tps = StallExemptions.getServerTps();
+        if (!Double.isNaN(tps) && tps < c.minTps()) {
+            cancelActiveTicket();
+            t.reset(now);
+            return;
+        }
 
-        boolean flagged = flagAndAlert("ms=" + elapsed + " y=" + String.format("%.1f", landing.getY()));
-        lastFlagTime = now;
-        lastPositionTime = now;
+        Vector3d startPos = StallExemptions.resolveDescentStart(player);
+        if (!player.inVehicle() && StallDescentEngine.hasGroundSupportAt(player, startPos.x, startPos.y, startPos.z)) {
+            cancelActiveTicket();
+            t.reset(now);
+            return;
+        }
 
-        if (!flagged || !canCorrect()) return;
-        scheduleDescent(landing, this::canCorrect, () -> {});
+        long effectiveMaxMs = StallExemptions.effectiveMaxMs(c.maxMs(), c.maxPing(), player.getTransactionPing());
+        long debtMs = t.accrue(now, (int) Math.min(Integer.MAX_VALUE, effectiveMaxMs), player.lastTransactionSent.get());
+        if (debtMs <= effectiveMaxMs) return;
+        if (c.requireInboundProof() && !t.hasInboundProof()) return;
+        if (t.hadActiveStall() && now - lastStepMs < c.stepIntervalMs()) return;
+
+        boolean canFlag = lastFlagMs == 0L || (now - lastFlagMs >= c.flagCooldownMs());
+        if (!t.hadActiveStall() && !canFlag) return;
+
+        if (player.inVehicle()) {
+            flagWithoutTeleport(now, canFlag, MODE_SETBACK, startPos.y);
+            if (canCorrectAtomic() && player.getSetbackTeleportUtil() != null) {
+                player.getSetbackTeleportUtil().executeViolationSetback();
+            }
+            return;
+        }
+
+        executeDescentStep(now, startPos, canFlag, c);
     }
 
-    private boolean canCorrect() {
-        return enabled && shouldModifyPackets() && !isNoSetbackPermission() && !isExempt();
+    private void executeDescentStep(long now, Vector3d startPos, boolean canFlag, AirStuckConfig c) {
+        long debtMs = tracker().stallDebtMs();
+        double stepDrop = Math.min(StallDescentEngine.maxDrop(debtMs, StallExemptions.effectiveGravity(player)), c.maxStepBlocks());
+        DescentResult result = StallDescentEngine.findDescent(player, startPos, new DescentRequest(stepDrop, false, c.allowVoidDescent()));
+
+        boolean usedSetback = false;
+        Vector3d effectiveStart = startPos;
+        Vector3d alternateServerStart = null;
+        if (result.status() == DescentStatus.DEEP_CLIP || result.status() == DescentStatus.FLOOR_PENETRATION) {
+            SetbackTeleportUtil.SetbackPosWithVector lkg = player.getSetbackTeleportUtil().lastKnownGoodPosition;
+            if (lkg != null && lkg.getPos() != null) {
+                effectiveStart = lkg.getPos();
+                alternateServerStart = startPos;
+                result = StallDescentEngine.findDescent(player, effectiveStart, new DescentRequest(stepDrop, false, c.allowVoidDescent()));
+                usedSetback = true;
+            }
+            if (result.status() != DescentStatus.FOUND) {
+                flagWithoutTeleport(now, canFlag, MODE_SETBACK, startPos.y);
+                if (canCorrectAtomic() && player.getSetbackTeleportUtil() != null) {
+                    player.getSetbackTeleportUtil().executeViolationSetback();
+                }
+                return;
+            }
+        } else if (result.status() == DescentStatus.NO_DROP && !c.allowVoidDescent()) {
+            flagWithoutTeleport(now, canFlag, MODE_VOID, startPos.y);
+            return;
+        }
+
+        if (c.debug()) {
+            LogUtil.info(String.format("[AirStuck] %s startY=%.2f status=%s dest=%s",
+                    player.getName(), effectiveStart.y, result.status(), result.destination()));
+        }
+        if (result.status() != DescentStatus.FOUND || result.destination() == null || player.platformPlayer == null) return;
+
+        int mode = selectMode(result, usedSetback);
+        double drop = Math.max(0.0, effectiveStart.y - result.destination().y);
+        if (canFlag) {
+            if (!flagMode(mode, debtMs, drop, result.destination().y)) return;
+            lastFlagMs = now;
+        }
+        lastStepMs = now;
+        tracker().markActiveStall();
+        blockingStallHits = true;
+        if (player.isGliding) player.resyncGlidingState();
+        if (!canCorrectAtomic()) return;
+
+        cancelActiveTicket();
+        ScheduleRequest request = new ScheduleRequest(effectiveStart, result, worldEpoch, FallDistancePolicy.ACCRUE_FALL,
+                null, () -> player.runSafely(this::onFloorAborted), alternateServerStart);
+        activeTicket = StallDescentEngine.scheduleDescent(player, request, () -> worldEpoch, this::canCorrectAtomic);
+    }
+
+    private void flagWithoutTeleport(long now, boolean canFlag, int mode, double y) {
+        if (canFlag && flagMode(mode, tracker().stallDebtMs(), 0.0, y)) {
+            lastFlagMs = now;
+            lastStepMs = now;
+            tracker().markActiveStall();
+            blockingStallHits = true;
+        } else if (tracker().hadActiveStall()) {
+            lastStepMs = now;
+            blockingStallHits = true;
+        }
+    }
+
+    private int selectMode(DescentResult result, boolean usedSetback) {
+        if (usedSetback) return MODE_SETBACK;
+        if (result.hitGround()) return MODE_GROUND;
+        return result.destination() != null && result.destination().y < player.compensatedWorld.getMinHeight() + 1.0
+                ? MODE_VOID : MODE_STEP;
+    }
+
+    private boolean flagMode(int mode, long ms, double drop, double y) {
+        return switch (mode) {
+            case MODE_GROUND -> flag(V.write(verbose(), MODE_GROUND).ulong(ms).f64(drop).f64(y));
+            case MODE_STEP -> flag(V.write(verbose(), MODE_STEP).ulong(ms).f64(drop).f64(y));
+            case MODE_VOID -> flag(V.write(verbose(), MODE_VOID).ulong(ms).f64(drop).f64(y));
+            default -> flag(V.write(verbose(), MODE_SETBACK).ulong(ms).f64(drop).f64(y));
+        };
+    }
+
+    public void onPollData() {
+        AirStuckConfig c = config();
+        int freezeMs = c.socketFreezeMs();
+        if (freezeMs <= 0 || !enabled || !isCheckEnabledForPlayer()) return;
+        long lastPacket = player.lastAnyPacketNanos;
+        if (lastPacket <= 0L || (System.nanoTime() - lastPacket) / 1_000_000L < freezeMs || pollCheckScheduled) return;
+        pollCheckScheduled = true;
+        player.runSafely(() -> {
+            pollCheckScheduled = false;
+            handleSocketFreeze(freezeMs, c);
+        });
+    }
+
+    private void handleSocketFreeze(int freezeMs, AirStuckConfig c) {
+        if (!enabled || !isCheckEnabledForPlayer() || isExempt()) return;
+        double tps = StallExemptions.getServerTps();
+        if (!Double.isNaN(tps) && tps < c.minTps()) return;
+        long lastPacket = player.lastAnyPacketNanos;
+        if (lastPacket <= 0L || (System.nanoTime() - lastPacket) / 1_000_000L < freezeMs) return;
+
+        long now = nowMs();
+        if (!player.inVehicle() && hasGroundSupport()) {
+            tracker().reset(now);
+            return;
+        }
+        if (now - lastStepMs < c.stepIntervalMs() || player.platformPlayer == null || !canCorrectAtomic()) return;
+        if (player.inVehicle()) {
+            lastStepMs = now;
+            blockingStallHits = true;
+            if (player.getSetbackTeleportUtil() != null) {
+                player.getSetbackTeleportUtil().executeViolationSetback();
+            }
+            return;
+        }
+
+        Vector3d startPos = StallExemptions.resolveDescentStart(player);
+        DescentResult result = StallDescentEngine.findDescent(player, startPos,
+                new DescentRequest(Math.min(6.0, c.maxStepBlocks()), false, false));
+        if (result.status() != DescentStatus.FOUND) return;
+
+        lastStepMs = now;
+        blockingStallHits = true;
+        cancelActiveTicket();
+        ScheduleRequest request = new ScheduleRequest(startPos, result, worldEpoch, FallDistancePolicy.ACCRUE_FALL,
+                null, () -> player.runSafely(this::onFloorAborted));
+        activeTicket = StallDescentEngine.scheduleDescent(player, request, () -> worldEpoch, this::canCorrectAtomic);
+    }
+
+    public void onRespawnRegionThread() {
+        WORLD_EPOCH_UPDATER.incrementAndGet(this);
+        cancelActiveTicket();
+    }
+
+    public void onRespawnNetty() {
+        wasGlidingInCheck = false;
+        clearHitLockAndState(nowMs());
+    }
+
+    public void onDeath() {
+        wasGlidingInCheck = false;
+        clearHitLockAndState(nowMs());
+    }
+
+    private void onFloorAborted() {
+        AirStuckConfig c = config();
+        long now = nowMs();
+        lastStepMs = Math.min(lastStepMs, now - c.stepIntervalMs() + FLOOR_ABORT_RETRY_MS);
+        lastFlagMs = Math.min(lastFlagMs, now - c.flagCooldownMs() + FLOOR_ABORT_RETRY_MS);
+    }
+
+    private boolean canCorrectAtomic() {
+        return enabled && isCheckEnabledForPlayer() && shouldModifyPackets() && !isNoSetbackPermission();
+    }
+
+    private boolean shouldSkipMovementUpdate() {
+        return player.inVehicle() || player.isInBed || player.compensatedEntities.self.isDead
+                || StallExemptions.hasPendingSetbackBlock(player);
     }
 
     private boolean isExempt() {
-        return player.inVehicle() || player.isFlying || player.isClimbing
-                || player.isGliding || player.isInBed || !player.hasGravity || player.gravity <= 0
-                || player.wasTouchingWater || player.wasTouchingLava
-                || player.compensatedEntities.self.isDead
-                || player.compensatedEntities.getPotionLevelForPlayer(PotionTypes.LEVITATION).isPresent()
-                || player.compensatedEntities.getPotionLevelForPlayer(PotionTypes.SLOW_FALLING).isPresent()
-                || !player.getSetbackTeleportUtil().hasAcceptedSpawnTeleport
-                || player.getSetbackTeleportUtil().shouldBlockMovement()
-                || System.currentTimeMillis() - player.joinTime < 5000;
+        return StallExemptions.isCommonExempt(player) || StallExemptions.isPendingInFlightSetback(player);
     }
 
-    public void correctElytraStall(long elapsed, BooleanSupplier shouldCorrect, Runnable onFallDistanceReset) {
-        if (player.getSetbackTeleportUtil().shouldBlockMovement()) return;
-        Vector3d destination = findDescent(maxDrop(elapsed), false);
-        if (destination != null && player.platformPlayer != null) {
-            scheduleDescent(destination, shouldCorrect, onFallDistanceReset);
+    private void clearHitLockAndState(long now) {
+        blockingStallHits = false;
+        cancelActiveTicket();
+        tracker().reset(now);
+    }
+
+    private void tryReleaseHitLock(boolean packetOnGround) {
+        if (blockingStallHits && packetOnGround && player.fallDistance == 0 && player.onGround && hasGroundSupport()) {
+            blockingStallHits = false;
         }
+    }
+
+    private void cancelActiveTicket() {
+        StallDescentTicket ticket = activeTicket;
+        if (ticket != null) {
+            ticket.cancel();
+            activeTicket = null;
+        }
+    }
+
+    private StallDebtTracker tracker() {
+        if (debt == null) debt = new StallDebtTracker();
+        return debt;
+    }
+
+    private AirStuckConfig config() {
+        AirStuckConfig current = cfg;
+        return current != null ? current : AirStuckConfig.DEFAULT;
+    }
+
+    private long nowMs() {
+        return clock != null ? clock.getAsLong() : System.nanoTime() / 1_000_000L;
     }
 
     public boolean hasGroundSupport() {
-        SimpleCollisionBox box = GetBoundingBox.getPlayerBoundingBox(player, player.x, player.y, player.z);
-        if (!hasAcknowledgedChunks(box)) return false;
-        List<SimpleCollisionBox> collisions = new ArrayList<>();
-        Collisions.getCollisionBoxes(player, box.copy().expandToCoordinate(0, -0.03, 0), collisions, false);
-        return collisions.stream().anyMatch(obstacle -> obstacle.collideY(box, -0.03) > -0.03);
+        return StallDescentEngine.hasGroundSupport(player);
     }
 
-    private double maxDrop(long elapsed) {
-        double drop = 0;
-        double velocityY = 0;
-        int ticks = (int) Math.min(elapsed / 50L, 200L);
-        for (int i = 0; i < ticks; i++) {
-            velocityY = (velocityY - player.gravity) * 0.98;
-            drop -= velocityY;
-        }
-        return Math.min(drop, 256.0);
-    }
-
-    private void scheduleDescent(Vector3d landing, BooleanSupplier shouldCorrect, Runnable onFallDistanceReset) {
-        var platformPlayer = player.platformPlayer;
-        PlatformWorld world = platformPlayer.getWorld();
-        Vector3d start = new Vector3d(player.x, player.y, player.z);
-        double toleranceSquared = Math.pow(player.getMovementThreshold() + SimpleCollisionBox.COLLISION_EPSILON, 2);
-        Map<Vector3i, Integer> blocks = captureBlocks(landing);
-        Location destination = new Location(world, landing.x, landing.y, landing.z, player.yaw, player.pitch);
-
-        GrimAPI.INSTANCE.getScheduler().getEntityScheduler().execute(
-                platformPlayer, GrimAPI.INSTANCE.getGrimPlugin(), () -> {
-                    // The server task may run after movement, a world change or a block update.
-                    if (!shouldCorrect.getAsBoolean() || platformPlayer.isDead() || platformPlayer.isFlying() || platformPlayer.getVehicle() != null
-                            || !world.equals(platformPlayer.getWorld())
-                            || start.distanceSquared(platformPlayer.getPosition()) > toleranceSquared
-                            || !matchesBlocks(world, blocks)) return;
-                    platformPlayer.resetFallDistance();
-                    onFallDistanceReset.run();
-                    platformPlayer.teleportAsync(destination);
-                }, null, 0);
+    public void correctElytraStall(long elapsed, BooleanSupplier shouldCorrect, Runnable onFallDistanceReset) {
+        if (StallExemptions.isPendingInFlightSetback(player) || player.platformPlayer == null) return;
+        Vector3d startPos = StallExemptions.resolveDescentStart(player);
+        double drop = Math.min(StallDescentEngine.maxDrop(elapsed, StallExemptions.effectiveGravity(player)), MAX_ELYTRA_STEP_BLOCKS);
+        DescentResult result = StallDescentEngine.findDescent(player, startPos, new DescentRequest(drop, false, true));
+        if (result.status() != DescentStatus.FOUND) return;
+        ScheduleRequest request = new ScheduleRequest(startPos, result, worldEpoch, FallDistancePolicy.ELYTRA_ANTI_MACE,
+                onFallDistanceReset, null);
+        StallDescentEngine.scheduleDescent(player, request, () -> worldEpoch, shouldCorrect);
     }
 
     @Nullable Vector3d findLanding(double maxDrop) {
-        return findDescent(maxDrop, true);
-    }
-
-    private @Nullable Vector3d findDescent(double maxDrop, boolean requireLanding) {
-        maxDrop = Math.min(maxDrop, player.y - player.compensatedWorld.getMinHeight() - 2);
-        if (!Double.isFinite(maxDrop) || maxDrop <= 0) return null;
-
-        // Use Grim's position, not the platform's: shapes come from the compensated world.
-        SimpleCollisionBox box = GetBoundingBox.getPlayerBoundingBox(player, player.x, player.y, player.z);
-        SimpleCollisionBox sweep = box.copy().expandToCoordinate(0, -maxDrop, 0);
-        if (!hasAcknowledgedChunks(sweep)) return null;
-
-        List<SimpleCollisionBox> collisions = new ArrayList<>();
-        Collisions.getCollisionBoxes(player, sweep, collisions, false);
-        Double y = findLandingY(box, maxDrop, collisions, requireLanding);
-        return y == null ? null : new Vector3d(player.x, y, player.z);
-    }
-
-    private boolean hasAcknowledgedChunks(SimpleCollisionBox box) {
-        int minChunkX = ((int) Math.floor(box.minX - SimpleCollisionBox.COLLISION_EPSILON) - 1) >> 4;
-        int maxChunkX = ((int) Math.floor(box.maxX + SimpleCollisionBox.COLLISION_EPSILON) + 1) >> 4;
-        int minChunkZ = ((int) Math.floor(box.minZ - SimpleCollisionBox.COLLISION_EPSILON) - 1) >> 4;
-        int maxChunkZ = ((int) Math.floor(box.maxZ + SimpleCollisionBox.COLLISION_EPSILON) + 1) >> 4;
-        for (int x = minChunkX; x <= maxChunkX; x++) {
-            for (int z = minChunkZ; z <= maxChunkZ; z++) {
-                Column column = player.compensatedWorld.getChunk(x, z);
-                if (column == null || column.transaction() >= player.lastTransactionReceived.get()) return false;
-            }
-        }
-
-        return true;
+        return StallDescentEngine.findLanding(player, maxDrop);
     }
 
     static @Nullable Double findLandingY(SimpleCollisionBox box, double maxDrop, List<SimpleCollisionBox> collisions) {
-        return findLandingY(box, maxDrop, collisions, true);
-    }
-
-    private static @Nullable Double findLandingY(SimpleCollisionBox box, double maxDrop, List<SimpleCollisionBox> collisions, boolean requireLanding) {
-        // collideY clips motion from outside an obstacle; it cannot recover a box already inside one.
-        if (collisions.stream().anyMatch(obstacle -> obstacle.isIntersected(box))) return null;
-        double movementY = -maxDrop;
-        for (SimpleCollisionBox obstacle : collisions) movementY = obstacle.collideY(box, movementY);
-        if ((requireLanding && movementY <= -maxDrop) || movementY >= -0.01) return null;
-        SimpleCollisionBox landing = box.copy().offset(0, movementY, 0);
-        if (collisions.stream().anyMatch(obstacle -> obstacle.isIntersected(landing))) return null;
-        return landing.minY;
-    }
-
-    private Map<Vector3i, Integer> captureBlocks(Vector3d landing) {
-        SimpleCollisionBox box = GetBoundingBox.getPlayerBoundingBox(player, player.x, player.y, player.z);
-        Map<Vector3i, Integer> blocks = new HashMap<>();
-        for (int x = (int) Math.floor(box.minX - SimpleCollisionBox.COLLISION_EPSILON) - 1;
-             x <= (int) Math.floor(box.maxX + SimpleCollisionBox.COLLISION_EPSILON) + 1; x++) {
-            for (int z = (int) Math.floor(box.minZ - SimpleCollisionBox.COLLISION_EPSILON) - 1;
-                 z <= (int) Math.floor(box.maxZ + SimpleCollisionBox.COLLISION_EPSILON) + 1; z++) {
-                for (int y = (int) Math.floor(landing.y - SimpleCollisionBox.COLLISION_EPSILON) - 1;
-                     y <= (int) Math.floor(box.maxY + SimpleCollisionBox.COLLISION_EPSILON) + 1; y++) {
-                    blocks.put(new Vector3i(x, y, z), player.compensatedWorld.getBlock(x, y, z).getGlobalId());
-                }
-            }
-        }
-        return blocks;
-    }
-
-    static boolean matchesBlocks(PlatformWorld world, Map<Vector3i, Integer> blocks) {
-        for (Map.Entry<Vector3i, Integer> entry : blocks.entrySet()) {
-            Vector3i pos = entry.getKey();
-            if (!world.isChunkLoaded(pos.x >> 4, pos.z >> 4)
-                    || world.getBlockAt(pos.x, pos.y, pos.z).getGlobalId() != entry.getValue()) return false;
-        }
-        return true;
+        return StallDescentEngine.findLandingY(box, maxDrop, collisions);
     }
 }

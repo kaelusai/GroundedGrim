@@ -215,12 +215,7 @@ Trigger:
         sample-size: 10
         max-spread: 50
 
-AirStuck:
-    # Enable AirStuck detection (teleports frozen players to ground)
-    # Disable if you don't want lagging players to be teleported
-    enabled: true
-    # Ticks without position packet before flagging (20 ticks = 1 second)
-    max-ticks: 40
+# AirStuck enable/disable and tunables are configured in checks.yml (section: checks.AirStuck).
 
 AutoTotem:
     a:

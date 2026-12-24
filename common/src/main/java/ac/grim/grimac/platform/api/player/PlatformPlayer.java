@@ -38,6 +38,18 @@ public interface PlatformPlayer extends GrimEntity, OfflinePlatformPlayer {
 
     void resetFallDistance();
 
+    default float getFallDistance() {
+        return 0.0f;
+    }
+
+    default void setFallDistance(float fallDistance) {}
+
+    default void addFallDistance(float delta) {
+        if (delta > 0.0f) {
+            setFallDistance(getFallDistance() + delta);
+        }
+    }
+
     boolean isExternalPlayer();
 
     // Vanish plugins hide staff through the platform's own visibility API. Platforms without one see everyone.

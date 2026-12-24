@@ -1,5 +1,7 @@
 package ac.grim.grimac.platform.bukkit.world;
 
+import ac.grim.grimac.GrimAPI;
+import ac.grim.grimac.platform.api.Platform;
 import ac.grim.grimac.platform.api.world.PlatformChunk;
 import ac.grim.grimac.platform.api.world.PlatformWorld;
 import com.github.retrooper.packetevents.PacketEvents;
@@ -54,5 +56,13 @@ public record BukkitPlatformWorld(@NotNull World bukkitWorld) implements Platfor
     @Override
     public boolean isLoaded() {
         return Bukkit.getWorld(bukkitWorld.getUID()) != null;
+    }
+
+    @Override
+    public boolean isOwnedByCurrentRegion(int chunkX, int chunkZ) {
+        if (GrimAPI.INSTANCE.getPlatform() != Platform.FOLIA) {
+            return true;
+        }
+        return Bukkit.isOwnedByCurrentRegion(bukkitWorld, chunkX, chunkZ);
     }
 }

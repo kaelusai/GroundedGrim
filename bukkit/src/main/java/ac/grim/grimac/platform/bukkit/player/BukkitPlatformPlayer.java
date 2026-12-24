@@ -147,6 +147,16 @@ public class BukkitPlatformPlayer extends BukkitGrimEntity implements PlatformPl
     }
 
     @Override
+    public float getFallDistance() {
+        return bukkitPlayer.getFallDistance();
+    }
+
+    @Override
+    public void setFallDistance(float fallDistance) {
+        bukkitPlayer.setFallDistance(fallDistance);
+    }
+
+    @Override
     public void setGameMode(GameMode gameMode) {
         bukkitPlayer.setGameMode(SpigotConversionUtil.toBukkitGameMode(gameMode));
     }

@@ -3,6 +3,8 @@ package ac.grim.grimac.events.packets;
 import ac.grim.grimac.GrimAPI;
 import ac.grim.grimac.checks.impl.badpackets.*;
 import ac.grim.grimac.checks.impl.elytra.ElytraC;
+import ac.grim.grimac.checks.impl.elytra.ElytraN;
+import ac.grim.grimac.checks.impl.movement.AirStuck;
 import ac.grim.grimac.checks.impl.movement.NoSlow;
 import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.utils.chunks.ChunkSectionCache;
@@ -111,6 +113,10 @@ public class PacketPlayerRespawn extends PacketListenerAbstract {
                     player.hasRotatedSinceSpawn = false;
                     player.packetStateData.resetItemUseState();
                     player.checkManager.get(BadPacketsM.class).onDeath();
+                    AirStuck airStuck = player.checkManager.get(AirStuck.class);
+                    if (airStuck != null) airStuck.onDeath();
+                    ElytraN elytraN = player.checkManager.get(ElytraN.class);
+                    if (elytraN != null) elytraN.onDeath();
                 });
             } else {
                 player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get() + 1, () -> player.compensatedEntities.self.isDead = false);
@@ -156,6 +162,12 @@ public class PacketPlayerRespawn extends PacketListenerAbstract {
             player.getSetbackTeleportUtil().hasAcceptedSpawnTeleport = false;
             player.getSetbackTeleportUtil().lastKnownGoodPosition = null;
             player.compensatedWorld.clearBlockBreakTarget();
+            if (player.checkManager != null) {
+                AirStuck airStuck = player.checkManager.get(AirStuck.class);
+                if (airStuck != null) airStuck.onRespawnRegionThread();
+                ElytraN elytraN = player.checkManager.get(ElytraN.class);
+                if (elytraN != null) elytraN.onRespawnRegionThread();
+            }
 
             // clear server entity positions when the world changes
             if (isWorldChange(player, respawn)) {
@@ -184,6 +196,10 @@ public class PacketPlayerRespawn extends PacketListenerAbstract {
                 player.filterMojangStupidityOnMojangStupidity.zero();
 
                 player.checkManager.get(BadPacketsM.class).onRespawn();
+                AirStuck airStuck = player.checkManager.get(AirStuck.class);
+                if (airStuck != null) airStuck.onRespawnNetty();
+                ElytraN elytraN = player.checkManager.get(ElytraN.class);
+                if (elytraN != null) elytraN.onRespawnNetty();
 
                 final boolean keepTrackedData = this.hasFlag(respawn, KEEP_TRACKED_DATA);
 

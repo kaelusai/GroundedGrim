@@ -10,6 +10,7 @@ import ac.grim.grimac.checks.Check;
 import ac.grim.grimac.checks.impl.aim.processor.AimProcessor;
 import ac.grim.grimac.checks.impl.misc.ClientBrand;
 import ac.grim.grimac.checks.impl.misc.TransactionOrder;
+import ac.grim.grimac.checks.impl.movement.AirStuck;
 import ac.grim.grimac.checks.impl.packetorder.PacketOrderProcessor;
 import ac.grim.grimac.events.packets.CheckManagerListener;
 import ac.grim.grimac.events.packets.PacketEntityReplication;
@@ -19,6 +20,8 @@ import ac.grim.grimac.manager.player.features.FeatureManagerImpl;
 import ac.grim.grimac.manager.player.handlers.DefaultResyncHandler;
 import ac.grim.grimac.manager.player.handlers.NoOpResyncHandler;
 import ac.grim.grimac.platform.api.player.PlatformPlayer;
+import ac.grim.grimac.platform.api.scheduler.EntityScheduler;
+import ac.grim.grimac.platform.api.scheduler.PlatformScheduler;
 import ac.grim.grimac.predictionengine.EntityFluidInteraction;
 import ac.grim.grimac.predictionengine.MovementCheckRunner;
 import ac.grim.grimac.predictionengine.PointThreeEstimator;
@@ -277,7 +280,7 @@ public class GrimPlayer implements GrimUser {
     private int spamThreshold = 100;
     private int maxTransactionTime = 60;
     @Getter private boolean ignoreDuplicatePacketRotation = true;
-    @Getter @Setter private boolean experimentalChecks = false;
+    @Getter @Setter private volatile boolean experimentalChecks = false;
     @Getter private boolean cancelDuplicatePacket = true;
     @Getter @Setter private boolean exemptElytra;
     @Getter @Setter private boolean forceStuckSpeed = true;
@@ -287,13 +290,14 @@ public class GrimPlayer implements GrimUser {
     @Getter private boolean resetItemUsageOnSlotChange;
     @Getter private boolean resetItemUsageOnItemUse;
     // end config
-    public boolean noModifyPacketPermission;
+    public volatile boolean noModifyPacketPermission;
     // Staff have no reason to be lied to, and a fake name in their own tab completion is pure noise
     public boolean noSpoofPermission;
-    public boolean noSetbackPermission;
+    public volatile boolean noSetbackPermission;
     // This variable is for support with test servers that want to be able to disable grim
     // Grim disabler 2022 still working!
-    public boolean disableGrim;
+    public volatile boolean disableGrim;
+    public volatile long lastAnyPacketNanos = System.nanoTime();
     public final @NotNull ArrayDeque<@NotNull Movement> movementThisTick = new ArrayDeque<>(8);
     public final @NotNull List<@NotNull Movement> finalMovementsThisTick = new ObjectArrayList<>();
     public final @NotNull LongSet visitedBlocks = new LongOpenHashSet();
@@ -612,6 +616,13 @@ public class GrimPlayer implements GrimUser {
             updatePermissions();
         }
 
+        if (checkManager != null) {
+            AirStuck airStuck = checkManager.get(AirStuck.class);
+            if (airStuck != null) {
+                airStuck.onPollData();
+            }
+        }
+
         // Datastore session heartbeat — throttled internally to once per
         // `database.session.heartbeat-interval-ms`, so this runs every tick
         // but only emits a row upsert every N seconds. Bounds how stale
@@ -911,7 +922,19 @@ public class GrimPlayer implements GrimUser {
     }
 
     public void resyncGlidingState() {
-        if (platformPlayer != null) platformPlayer.resyncSharedFlags();
+        PlatformPlayer target = this.platformPlayer;
+        if (target == null) return;
+        PlatformScheduler scheduler = GrimAPI.INSTANCE.getLoader() != null ? GrimAPI.INSTANCE.getScheduler() : null;
+        EntityScheduler entityScheduler = scheduler != null ? scheduler.getEntityScheduler() : null;
+        if (entityScheduler != null) {
+            entityScheduler.execute(target, GrimAPI.INSTANCE.getGrimPlugin(), () -> {
+                if (target.isOnline()) {
+                    target.resyncSharedFlags();
+                }
+            }, null, 0);
+        } else {
+            target.resyncSharedFlags();
+        }
     }
 
     public boolean canPlaceGameMasterBlocks() {

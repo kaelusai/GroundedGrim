@@ -96,4 +96,12 @@ abstract class FabricIntermediaryServerPlayerMixin extends Player {
     public void grim$clearFallDistance() {
         this.fallDistance = 0;
     }
+
+    public float grim$readFallDistance() {
+        return this.fallDistance;
+    }
+
+    public void grim$writeFallDistance(float fallDistance) {
+        this.fallDistance = fallDistance;
+    }
 }
