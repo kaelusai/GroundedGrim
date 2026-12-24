@@ -491,25 +491,11 @@ public class CompensatedEntities {
         }
 
         if (entity.getType() == EntityTypes.FIREWORK_ROCKET) {
-            int offset = 0;
-            if (PacketEvents.getAPI().getServerManager().getVersion().isOlderThanOrEquals(ServerVersion.V_1_12_2)) {
-                offset = 2;
-            } else if (PacketEvents.getAPI().getServerManager().getVersion().isOlderThanOrEquals(ServerVersion.V_1_16_5)) {
-                offset = 1;
-            }
-
-            EntityData<?> fireworkWatchableObject = WatchableIndexUtil.getIndex(watchableObjects, 9 - offset);
-            if (fireworkWatchableObject == null) return;
-
-            if (fireworkWatchableObject.getValue() instanceof Integer) { // Pre 1.14
-                int attachedEntityID = (Integer) fireworkWatchableObject.getValue();
-                if (attachedEntityID == player.entityID) {
-                    player.fireworks.addNewFirework(entityID);
-                }
-            } else if (fireworkWatchableObject.getValue() instanceof Optional<?> optional
-                    && optional.isPresent() && optional.get() instanceof Integer attachedEntityID
-                    && attachedEntityID.equals(player.entityID)) { // 1.14+
+            CompensatedFireworks.FireworkAttachState state = CompensatedFireworks.parseAttachState(watchableObjects, player.entityID);
+            if (state == CompensatedFireworks.FireworkAttachState.ATTACHED_TO_SELF) {
                 player.fireworks.addNewFirework(entityID);
+            } else if (state == CompensatedFireworks.FireworkAttachState.DETACHED) {
+                player.fireworks.removeFirework(entityID);
             }
         }
 

@@ -204,8 +204,12 @@ public class PacketEntityReplication extends GrimProcessor implements PacketRece
             handleMoveEntity(event, move.getEntityId(), 0, 0, 0, move.getYaw() * rotationScale, move.getPitch() * rotationScale, true, false, null, null);
         } else if (event.getPacketType() == PacketType.Play.Server.ENTITY_METADATA) {
             WrapperPlayServerEntityMetadata entityMetadata = new WrapperPlayServerEntityMetadata(event);
+            boolean detachedFirework = player.fireworks != null && player.fireworks.trackServerMetadata(entityMetadata.getEntityId(), entityMetadata.getEntityMetadata());
             schedulePoseTransition(entityMetadata, event);
             player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get(), () -> player.compensatedEntities.updateEntityMetadata(entityMetadata.getEntityId(), entityMetadata.getEntityMetadata()));
+            if (detachedFirework && maxFireworkBoostPing > 0) {
+                player.fireworks.scheduleDestroyExpiryGuard(event, player.lastTransactionSent.get() + 1, maxFireworkBoostPing);
+            }
         } else if (event.getPacketType() == PacketType.Play.Server.ENTITY_EQUIPMENT) {
             WrapperPlayServerEntityEquipment equipment = new WrapperPlayServerEntityEquipment(event);
             player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get(), () -> player.compensatedEntities.updateEntityEquipment(equipment.getEntityId(), equipment.getEquipment()));
@@ -376,6 +380,7 @@ public class PacketEntityReplication extends GrimProcessor implements PacketRece
 
             int[] destroyEntityIds = destroy.getEntityIds();
 
+            boolean destroyedAttachedFirework = player.fireworks != null && player.fireworks.onServerEntitiesDestroyed(destroyEntityIds);
             for (int entityID : destroyEntityIds) {
                 despawnedEntitiesThisTransaction.add(entityID);
                 player.compensatedEntities.serverPositionsMap.remove(entityID);
@@ -397,17 +402,8 @@ public class PacketEntityReplication extends GrimProcessor implements PacketRece
 
             // Don't let the player freeze transactions to keep the firework boost velocity + uncertainty
             // Also generally prevents people with high ping gaining too high an advantage in firework use
-            if (maxFireworkBoostPing > 0) {
-                player.runNettyTaskInMs(() -> {
-                    if (player.lastTransactionReceived.get() >= destroyTransaction) return;
-                    for (int entityID : destroyEntityIds) {
-                        // If the player has a firework boosting them, setback
-                        if (player.fireworks.hasFirework(entityID)) {
-                            player.getSetbackTeleportUtil().executeViolationSetback();
-                            break;
-                        }
-                    }
-                }, maxFireworkBoostPing);
+            if (destroyedAttachedFirework && maxFireworkBoostPing > 0) {
+                player.fireworks.scheduleDestroyExpiryGuard(event, destroyTransaction, maxFireworkBoostPing);
             }
         }
     }
@@ -532,6 +528,9 @@ public class PacketEntityReplication extends GrimProcessor implements PacketRece
             player.sendTransaction();
         }
 
+        if (player.fireworks != null) {
+            player.fireworks.onServerEntitySpawned(entityID);
+        }
         player.compensatedEntities.serverPositionsMap.put(entityID, new TrackerData(position.getX(), position.getY(), position.getZ(), xRot, yRot, type, player.lastTransactionSent.get()));
 
         player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get(), () -> {

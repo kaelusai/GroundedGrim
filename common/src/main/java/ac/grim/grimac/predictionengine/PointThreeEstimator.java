@@ -365,7 +365,8 @@ public class PointThreeEstimator {
             return false;
         }
 
-        if (isNearClimbable() || isPushing || player.fireworks.getMaxFireworksAppliedPossible() > 0) {
+        if (isNearClimbable() || isPushing
+                || ((player.isGliding || player.wasGliding || isGliding) && player.fireworks.getMaxFireworksAppliedPossible() > 0)) {
             return true;
         }
 
