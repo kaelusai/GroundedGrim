@@ -101,6 +101,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -950,7 +951,12 @@ public class GrimPlayer implements GrimUser {
     @Override
     public void runSafely(Runnable runnable) {
         Objects.requireNonNull(runnable, "runnable");
-        ChannelHelper.runInEventLoop(this.user.getChannel(), runnable);
+        Object channel = this.user != null ? this.user.getChannel() : null;
+        if (channel == null) {
+            runnable.run();
+            return;
+        }
+        ChannelHelper.runInEventLoop(channel, runnable);
     }
 
     @Override
@@ -1019,8 +1025,16 @@ public class GrimPlayer implements GrimUser {
     }
 
     public void runNettyTaskInMs(@NotNull Runnable runnable, int ms) {
+        scheduleNettyTaskInMs(runnable, ms);
+    }
+
+    public @Nullable ScheduledFuture<?> scheduleNettyTaskInMs(@NotNull Runnable runnable, int ms) {
         Objects.requireNonNull(runnable, "runnable");
-        ((Channel) user.getChannel()).eventLoop().schedule(runnable, ms, TimeUnit.MILLISECONDS);
+        Object channelObj = user != null ? user.getChannel() : null;
+        if (!(channelObj instanceof Channel channel)) {
+            return null;
+        }
+        return channel.eventLoop().schedule(runnable, ms, TimeUnit.MILLISECONDS);
     }
 
     @Override

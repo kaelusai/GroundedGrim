@@ -3,6 +3,7 @@ package ac.grim.grimac.events.packets;
 import ac.grim.grimac.GrimAPI;
 import ac.grim.grimac.checks.impl.badpackets.*;
 import ac.grim.grimac.checks.impl.elytra.ElytraC;
+import ac.grim.grimac.checks.impl.movement.NoSlow;
 import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.utils.chunks.ChunkSectionCache;
 import ac.grim.grimac.utils.data.KnownInput;
@@ -97,15 +98,18 @@ public class PacketPlayerRespawn extends PacketListenerAbstract {
             player.sendTransaction();
 
             if (health.getFood() == 20) { // Split so transaction before packet
-                player.latencyUtils.addRealTimeTask(player.lastTransactionReceived.get(), () -> player.food = 20);
+                player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get(), () -> player.food = 20);
             } else { // Split so transaction after packet
-                player.latencyUtils.addRealTimeTask(player.lastTransactionReceived.get() + 1, () -> player.food = health.getFood());
+                player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get() + 1, () -> player.food = health.getFood());
             }
 
             if (health.getHealth() <= 0) {
+                player.packetStateData.nextMetaUseSeq();
+                player.packetStateData.nextClientUseSeq();
                 player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get(), () -> {
                     player.compensatedEntities.self.isDead = true;
                     player.hasRotatedSinceSpawn = false;
+                    player.packetStateData.resetItemUseState();
                     player.checkManager.get(BadPacketsM.class).onDeath();
                 });
             } else {
@@ -143,6 +147,8 @@ public class PacketPlayerRespawn extends PacketListenerAbstract {
 
             player.sendTransaction();
             event.getTasksAfterSend().add(player::sendTransaction);
+            player.packetStateData.nextMetaUseSeq();
+            player.packetStateData.nextClientUseSeq();
 
             // Force the player to accept a teleport before respawning
             // (We won't process movements until they accept a teleport, we won't let movements though either)
@@ -168,7 +174,11 @@ public class PacketPlayerRespawn extends PacketListenerAbstract {
                 player.clientClaimsLastOnGround = false;
                 player.onGround = false;
                 player.isInBed = false;
-                player.packetStateData.setSlowedByUsingItem(false);
+                player.packetStateData.resetItemUseState();
+                NoSlow noSlow = player.checkManager != null ? player.checkManager.getNoSlow() : null;
+                if (noSlow != null) {
+                    noSlow.clampBufferOnReset();
+                }
                 player.packetStateData.packetPlayerOnGround = false; // If somewhere else pulls last ground to fix other issues
                 player.packetStateData.lastClaimedPosition = Vector3d.zero();
                 player.filterMojangStupidityOnMojangStupidity.zero();

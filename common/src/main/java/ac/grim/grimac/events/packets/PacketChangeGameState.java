@@ -27,6 +27,11 @@ public class PacketChangeGameState extends GrimProcessor implements PacketSendLi
 
         switch (packet.getReason()) {
             case CHANGE_GAME_MODE -> {
+                if ((int) packet.getValue() == GameMode.SPECTATOR.getId()) {
+                    player.packetStateData.nextMetaUseSeq();
+                    player.packetStateData.nextClientUseSeq();
+                }
+
                 player.sendTransaction();
 
                 player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get(), () -> {
@@ -38,6 +43,10 @@ public class PacketChangeGameState extends GrimProcessor implements PacketSendLi
                         player.gamemode = GameMode.SURVIVAL;
                     } else {
                         player.gamemode = GameMode.values()[gamemode];
+                    }
+
+                    if (player.gamemode == GameMode.SPECTATOR) {
+                        player.packetStateData.resetItemUseState();
                     }
 
                     if (previous == GameMode.SPECTATOR && player.gamemode != GameMode.SPECTATOR) {

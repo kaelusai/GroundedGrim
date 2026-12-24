@@ -2,8 +2,12 @@ package ac.grim.grimac.events.packets;
 
 import ac.grim.grimac.GrimAPI;
 import ac.grim.grimac.checks.impl.movement.NoSlow;
-import ac.grim.grimac.player.GrimPlayer;
+import ac.grim.grimac.platform.api.PlatformLoader;
+import ac.grim.grimac.platform.api.manager.ItemResetHandler;
 import ac.grim.grimac.platform.api.player.PlatformPlayer;
+import ac.grim.grimac.platform.api.scheduler.EntityScheduler;
+import ac.grim.grimac.platform.api.scheduler.PlatformScheduler;
+import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.predictionengine.predictions.input.InputTransformer;
 import ac.grim.grimac.testutil.GrimPlayerFixture;
 import ac.grim.grimac.utils.anticheat.PlayerDataManager;
@@ -38,6 +42,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -46,11 +52,15 @@ class PacketSelfMetadataListenerTest {
     private GrimPlayer player;
     private NoSlow noSlow;
     private PlayerDataManager originalPlayers;
+    private PlatformLoader originalLoader;
     private User user;
+    private AtomicReference<Runnable> lastScheduledNettyTask;
+    private ScheduledFuture<?> lastScheduledFuture;
 
     @BeforeAll
     static void initialize() {
         GrimPlayerFixture.initializePacketEvents();
+        assertNotNull(ac.grim.grimac.utils.latency.CompensatedWorld.blockVersion);
         when(PacketEvents.getAPI().getServerManager().getVersion()).thenReturn(ServerVersion.V_1_21_11);
         when(PacketEvents.getAPI().getNettyManager()).thenReturn(new NettyManagerImpl());
     }
@@ -78,15 +88,32 @@ class PacketSelfMetadataListenerTest {
         doReturn(true).when(noSlow).flagAndAlertWithSetback();
         user = mock(User.class);
         when(user.getClientVersion()).thenAnswer(call -> player.getClientVersion());
+        GrimPlayerFixture.set(player, "user", user);
+        lastScheduledNettyTask = new AtomicReference<>();
+        lastScheduledFuture = mock(ScheduledFuture.class);
+        when(player.scheduleNettyTaskInMs(any(), anyInt())).thenAnswer(call -> {
+            lastScheduledNettyTask.set(call.getArgument(0));
+            return lastScheduledFuture;
+        });
+        doAnswer(call -> {
+            ((Runnable) call.getArgument(0)).run();
+            return null;
+        }).when(player).runSafely(any());
         originalPlayers = GrimAPI.INSTANCE.getPlayerDataManager();
+        originalLoader = GrimAPI.INSTANCE.getLoader();
         PlayerDataManager players = mock(PlayerDataManager.class);
         when(players.getPlayer(user)).thenReturn(player);
         GrimPlayerFixture.set(GrimAPI.INSTANCE, "playerDataManager", players);
+        when(PacketEvents.getAPI().getServerManager().getVersion()).thenReturn(ServerVersion.V_1_21_11);
     }
 
     @AfterEach
     void restorePlayers() throws ReflectiveOperationException {
         GrimPlayerFixture.set(GrimAPI.INSTANCE, "playerDataManager", originalPlayers);
+        GrimPlayerFixture.set(GrimAPI.INSTANCE, "loader", originalLoader);
+        when(PacketEvents.getAPI().getServerManager().getVersion()).thenReturn(ServerVersion.V_1_21_4);
+        ItemUseStateHelper.setMetaUseTimeoutMs(ItemUseStateHelper.DEFAULT_META_USE_TIMEOUT_MS);
+        ItemUseStateHelper.setAntiStickTimeoutMs(ItemUseStateHelper.DEFAULT_ANTI_STICK_TIMEOUT_MS);
     }
 
     private int metadata(boolean active, InteractionHand hand) {
@@ -273,5 +300,92 @@ class PacketSelfMetadataListenerTest {
         acknowledge(metadata(true, InteractionHand.MAIN_HAND));
         movement(0.098 * multiplier, 40);
         verify(noSlow, never()).flagAndAlertWithSetback();
+    }
+
+    @Test
+    void normalizesOffhandMetadataToMainHandOnLegacyServer() {
+        when(PacketEvents.getAPI().getServerManager().getVersion()).thenReturn(ServerVersion.V_1_8_8);
+        when(player.getClientVersion()).thenReturn(ClientVersion.V_1_20_3);
+
+        int before = metadata(true, InteractionHand.OFF_HAND);
+        acknowledge(before + 1);
+
+        assertTrue(player.packetStateData.isSlowedByUsingItem());
+        assertEquals(InteractionHand.MAIN_HAND, player.packetStateData.itemInUseHand);
+    }
+
+    @Test
+    void ignoresActiveMetadataForEmptyHandUnlessClientClaimedEmpty() {
+        player.inventory.isPacketInventoryActive = true;
+        when(player.inventory.getItemInHand(InteractionHand.MAIN_HAND)).thenReturn(ItemStack.EMPTY);
+        when(player.inventory.isClientClaimedEmpty(InteractionHand.MAIN_HAND)).thenReturn(false);
+
+        int before = metadata(true, InteractionHand.MAIN_HAND);
+        acknowledge(before + 1);
+        assertFalse(player.packetStateData.isSlowedByUsingItem());
+
+        when(player.inventory.isClientClaimedEmpty(InteractionHand.MAIN_HAND)).thenReturn(true);
+        int second = metadata(true, InteractionHand.MAIN_HAND);
+        acknowledge(second + 1);
+        assertTrue(player.packetStateData.isSlowedByUsingItem());
+    }
+
+    @Test
+    void metaTimeoutEnablesSlowedWhenPostPongIsWithheldAndRespectsGuards() {
+        int before = metadata(true, InteractionHand.MAIN_HAND);
+        Runnable timeout = lastScheduledNettyTask.get();
+        assertNotNull(timeout);
+
+        acknowledge(before);
+        assertFalse(player.packetStateData.isSlowedByUsingItem());
+
+        timeout.run();
+        assertTrue(player.packetStateData.isSlowedByUsingItem());
+        assertEquals(InteractionHand.MAIN_HAND, player.packetStateData.itemInUseHand);
+
+        player.packetStateData.setSlowedByUsingItem(false);
+        player.packetStateData.lastSlotSelected = 1;
+        metadata(true, InteractionHand.MAIN_HAND);
+        Runnable slotChangedTimeout = lastScheduledNettyTask.get();
+        player.packetStateData.lastSlotSelected = 2;
+        slotChangedTimeout.run();
+        assertFalse(player.packetStateData.isSlowedByUsingItem());
+
+        metadata(true, InteractionHand.MAIN_HAND);
+        Runnable invalidatedTimeout = lastScheduledNettyTask.get();
+        player.packetStateData.resetItemUseState();
+        invalidatedTimeout.run();
+        assertFalse(player.packetStateData.isSlowedByUsingItem());
+    }
+
+    @Test
+    void antiStickClearsSlowedOnModernClientWhenServerNeverSentMetaTrue() throws ReflectiveOperationException {
+        PlatformScheduler scheduler = mock(PlatformScheduler.class);
+        EntityScheduler entityScheduler = mock(EntityScheduler.class);
+        when(scheduler.getEntityScheduler()).thenReturn(entityScheduler);
+        doAnswer(call -> {
+            ((Runnable) call.getArgument(2)).run();
+            return null;
+        }).when(entityScheduler).execute(any(), any(), any(), any(), anyLong());
+        ItemResetHandler resetHandler = mock(ItemResetHandler.class);
+        when(resetHandler.getItemUsageHand(any())).thenReturn(null);
+        PlatformLoader loader = mock(PlatformLoader.class);
+        when(loader.getScheduler()).thenReturn(scheduler);
+        when(loader.getItemResetHandler()).thenReturn(resetHandler);
+        GrimPlayerFixture.set(GrimAPI.INSTANCE, "loader", loader);
+
+        use(InteractionHand.MAIN_HAND);
+        Runnable antiStick = lastScheduledNettyTask.get();
+        assertNotNull(antiStick);
+        assertTrue(player.packetStateData.isSlowedByUsingItem());
+
+        antiStick.run();
+        assertFalse(player.packetStateData.isSlowedByUsingItem());
+
+        use(InteractionHand.MAIN_HAND);
+        Runnable blockedAntiStick = lastScheduledNettyTask.get();
+        metadata(true, InteractionHand.MAIN_HAND);
+        blockedAntiStick.run();
+        assertTrue(player.packetStateData.isSlowedByUsingItem());
     }
 }

@@ -2,12 +2,10 @@ package ac.grim.grimac.events.packets;
 
 import ac.grim.grimac.GrimAPI;
 import ac.grim.grimac.player.GrimPlayer;
-import ac.grim.grimac.predictionengine.predictions.input.InputTransformer;
 import ac.grim.grimac.utils.collisions.datatypes.SimpleCollisionBox;
 import ac.grim.grimac.utils.data.KnownInput;
 import ac.grim.grimac.utils.data.packetentity.JumpableEntity;
 import ac.grim.grimac.utils.data.packetentity.PacketEntity;
-import ac.grim.grimac.utils.math.Vec2;
 import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.event.PacketListenerAbstract;
 import com.github.retrooper.packetevents.event.PacketListenerPriority;
@@ -73,12 +71,15 @@ public class PacketPlayerSteer extends PacketListenerAbstract {
                 sideways--;
             }
 
-            Vec2 inputVector = player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_21_5)
-                    ? InputTransformer.MODERN_INPUT_TRANSFORMER.modifyInput(player, new Vec2(forward, sideways).normalized())
-                    : new Vec2(forward * 0.98f, sideways * 0.98f);
-
-            player.vehicleData.nextVehicleForward = inputVector.x();
-            player.vehicleData.nextVehicleHorizontal = inputVector.y();
+            if (player.supportsEndTickPreVia()) {
+                // Store raw unscaled input for >= 1.21.2 so MultiActionsG/InventoryD keep seeing movement
+                // while MovementCheckRunner derives the scaled vehicle input from knownInput at tick consumption.
+                player.vehicleData.nextVehicleForward = forward;
+                player.vehicleData.nextVehicleHorizontal = sideways;
+            } else {
+                player.vehicleData.nextVehicleForward = forward * 0.98f;
+                player.vehicleData.nextVehicleHorizontal = sideways * 0.98f;
+            }
 
             // that's how mojang is dealing with sneaking from now on...
             if (player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_21_6)) {

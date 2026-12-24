@@ -32,6 +32,8 @@ public class CompensatedCooldown extends GrimProcessor implements PositionListen
 
     @Override
     public void onPositionUpdate(final PositionUpdate positionUpdate) {
+        if (positionUpdate.isTeleport()) return;
+
         for (Iterator<Map.Entry<ResourceLocation, CooldownData>> it = itemCooldownMap.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<ResourceLocation, CooldownData> entry = it.next();
 

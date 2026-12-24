@@ -1,8 +1,13 @@
 package ac.grim.grimac.utils.data;
 
+import com.github.retrooper.packetevents.protocol.item.type.ItemType;
 import com.github.retrooper.packetevents.protocol.player.InteractionHand;
 import com.github.retrooper.packetevents.util.Vector3d;
 import lombok.Getter;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 
 // This is to keep all the packet data out of the main player class
 // Helps clean up the player class and makes devs aware they are sync'd to the netty thread
@@ -11,11 +16,20 @@ public class PacketStateData {
     public boolean lastPacketWasTeleport = false;
     public boolean cancelDuplicatePacket, lastPacketWasOnePointSeventeenDuplicate = false;
     public boolean lastTransactionPacketWasValid = false;
-    public int lastSlotSelected;
+    public volatile int lastSlotSelected;
+    public int lastClientSlotChangeTransaction = Integer.MIN_VALUE;
     public InteractionHand itemInUseHand = InteractionHand.MAIN_HAND;
     public long lastRiptide = 0;
     public boolean tryingToRiptide = false;
     public int slowedByUsingItemTransaction = Integer.MIN_VALUE;
+    public final AtomicInteger metaUseSeq = new AtomicInteger();
+    public final AtomicInteger clientUseSeq = new AtomicInteger();
+    public volatile boolean receivedMetaTrueSinceUse = false;
+    public ItemType lastSentMainHandType;
+    public int lastSentMainHandSlot = -1;
+    public ItemType lastSentOffHandType;
+    private volatile @Nullable ScheduledFuture<?> pendingMetaTimeoutFuture;
+    private volatile @Nullable ScheduledFuture<?> pendingUseAntiStickFuture;
     public boolean receivedSteerVehicle = false;
     // This works on 1.8 only
     public boolean didLastLastMovementIncludePosition = false;
@@ -28,7 +42,7 @@ public class PacketStateData {
     public int lastFood;
     public boolean lastServerTransWasValid = false;
     @Getter
-    private int slowedByUsingItemSlot = Integer.MIN_VALUE;
+    private volatile int slowedByUsingItemSlot = Integer.MIN_VALUE;
     public boolean sendingBundlePacket;
     public boolean showsDeathScreen = true;
 
@@ -41,5 +55,54 @@ public class PacketStateData {
 
     public boolean isSlowedByUsingItem() {
         return slowedByUsingItemSlot != Integer.MIN_VALUE;
+    }
+
+    public int nextMetaUseSeq() {
+        cancelPendingMetaTimeout();
+        return metaUseSeq.incrementAndGet();
+    }
+
+    public void setPendingMetaTimeoutFuture(@Nullable ScheduledFuture<?> future) {
+        ScheduledFuture<?> previous = this.pendingMetaTimeoutFuture;
+        this.pendingMetaTimeoutFuture = future;
+        if (previous != null && previous != future) {
+            previous.cancel(false);
+        }
+    }
+
+    public void cancelPendingMetaTimeout() {
+        ScheduledFuture<?> previous = this.pendingMetaTimeoutFuture;
+        this.pendingMetaTimeoutFuture = null;
+        if (previous != null) {
+            previous.cancel(false);
+        }
+    }
+
+    public int nextClientUseSeq() {
+        cancelPendingUseAntiStick();
+        receivedMetaTrueSinceUse = false;
+        return clientUseSeq.incrementAndGet();
+    }
+
+    public void setPendingUseAntiStickFuture(@Nullable ScheduledFuture<?> future) {
+        ScheduledFuture<?> previous = this.pendingUseAntiStickFuture;
+        this.pendingUseAntiStickFuture = future;
+        if (previous != null && previous != future) {
+            previous.cancel(false);
+        }
+    }
+
+    public void cancelPendingUseAntiStick() {
+        ScheduledFuture<?> previous = this.pendingUseAntiStickFuture;
+        this.pendingUseAntiStickFuture = null;
+        if (previous != null) {
+            previous.cancel(false);
+        }
+    }
+
+    public void resetItemUseState() {
+        setSlowedByUsingItem(false);
+        nextMetaUseSeq();
+        nextClientUseSeq();
     }
 }

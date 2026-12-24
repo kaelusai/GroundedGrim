@@ -7,6 +7,7 @@ import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.utils.anticheat.update.BlockPlace;
 import ac.grim.grimac.utils.inventory.EquipmentType;
 import ac.grim.grimac.utils.inventory.Inventory;
+import ac.grim.grimac.utils.inventory.InventorySlotMapper;
 import ac.grim.grimac.utils.inventory.inventory.AbstractContainerMenu;
 import ac.grim.grimac.utils.inventory.inventory.MenuType;
 import ac.grim.grimac.utils.inventory.inventory.NotImplementedMenu;
@@ -19,15 +20,9 @@ import com.github.retrooper.packetevents.protocol.item.ItemStack;
 import com.github.retrooper.packetevents.protocol.item.type.ItemType;
 import com.github.retrooper.packetevents.protocol.item.type.ItemTypes;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
-import com.github.retrooper.packetevents.protocol.player.ClientVersion;
-import com.github.retrooper.packetevents.protocol.player.DiggingAction;
 import com.github.retrooper.packetevents.protocol.player.GameMode;
 import com.github.retrooper.packetevents.protocol.player.InteractionHand;
-import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientClickWindow;
-import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientCreativeInventoryAction;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientHeldItemChange;
-import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerDigging;
-import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientUseItem;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerOpenHorseWindow;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerOpenWindow;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSetPlayerInventory;
@@ -36,8 +31,6 @@ import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerWi
 import lombok.Getter;
 
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 // Updated to support modern 1.17 protocol
@@ -49,8 +42,8 @@ public class CompensatedInventory extends GrimProcessor implements PacketReceive
     // "Temporarily" public for debugging
     public AbstractContainerMenu menu;
     // Not all inventories are supported due to complexity and version differences
-    public boolean isPacketInventoryActive = true;
-    public boolean needResend = false;
+    public volatile boolean isPacketInventoryActive = true;
+    public volatile boolean needResend = false;
     public int stateID = 0; // Don't mess up the last sent state ID by changing it
     public int openWindowID = 0;
     // Special values:
@@ -74,10 +67,13 @@ public class CompensatedInventory extends GrimProcessor implements PacketReceive
     }
 
     // Meant for 1.17+ clients who send changed slots, making the server not send the entire inventory
-    private void markPlayerSlotAsChanged(int clicked) {
+    void markPlayerSlotAsChanged(int clicked) {
         // Player inventory
         if (openWindowID == 0) {
-            inventory.getInventoryStorage().handleClientClaimedSlotSet(clicked);
+            int storageSlot = InventorySlotMapper.playerMenuSlotToStorage(inventory, clicked);
+            if (storageSlot >= 0) {
+                inventory.getInventoryStorage().handleClientClaimedSlotSet(storageSlot);
+            }
             return;
         }
 
@@ -85,16 +81,34 @@ public class CompensatedInventory extends GrimProcessor implements PacketReceive
         // We will resync later.
         if (menu instanceof NotImplementedMenu) return;
 
-        // 9-45 are the player inventory slots that are used
-        // There are 36 player slots in each menu that we care about and track.
-        int nonPlayerInvSize = menu.getSlots().size() - 36 + 9;
-        int playerInvSlotclicked = clicked - nonPlayerInvSize;
-        // Bypass player inventory
-        inventory.getInventoryStorage().handleClientClaimedSlotSet(playerInvSlotclicked);
+        int playerInvSlotClicked = InventorySlotMapper.containerMenuSlotToPlayerStorage(menu.getSlots().size(), clicked);
+        if (playerInvSlotClicked >= 0) {
+            inventory.getInventoryStorage().handleClientClaimedSlotSet(playerInvSlotClicked);
+        }
     }
 
     public ItemStack getItemInHand(InteractionHand hand) {
         return hand == InteractionHand.MAIN_HAND ? getHeldItem() : getOffHand();
+    }
+
+    public boolean isClientClaimedEmpty(InteractionHand hand) {
+        int storageSlot = hand == InteractionHand.OFF_HAND
+                ? Inventory.SLOT_OFFHAND
+                : Inventory.HOTBAR_OFFSET + player.packetStateData.lastSlotSelected;
+        return inventory.getInventoryStorage().isClientClaimedEmpty(storageSlot);
+    }
+
+    public int countArrows() {
+        if (isPacketInventoryActive || player.platformPlayer == null) {
+            return inventory.countArrows();
+        }
+        int total = 0;
+        for (ItemStack stack : player.platformPlayer.getInventory().getContents()) {
+            if (stack != null && !stack.isEmpty() && Inventory.isArrowType(stack.getType())) {
+                total += stack.getAmount();
+            }
+        }
+        return total;
     }
 
     /**
@@ -108,14 +122,16 @@ public class CompensatedInventory extends GrimProcessor implements PacketReceive
         // Player inventory
         if (packetSendingInventorySize == PLAYER_INVENTORY_CASE || windowID == 0) {
             // Result slot isn't included in storage, we must ignore it
-            inventory.getInventoryStorage().handleServerCorrectSlot(clicked);
+            int storageSlot = InventorySlotMapper.playerMenuSlotToStorage(inventory, clicked);
+            if (storageSlot >= 0) {
+                inventory.getInventoryStorage().handleServerCorrectSlot(storageSlot);
+            }
             return;
         }
-        // See note in above method.
-        int nonPlayerInvSize = menu.getSlots().size() - 36 + 9;
-        int playerInvSlotclicked = clicked - nonPlayerInvSize;
-
-        inventory.getInventoryStorage().handleServerCorrectSlot(playerInvSlotclicked);
+        int playerInvSlotClicked = InventorySlotMapper.containerMenuSlotToPlayerStorage(packetSendingInventorySize, clicked);
+        if (playerInvSlotClicked >= 0) {
+            inventory.getInventoryStorage().handleServerCorrectSlot(playerInvSlotClicked);
+        }
     }
 
     public ItemStack getHeldItem() {
@@ -156,7 +172,7 @@ public class CompensatedInventory extends GrimProcessor implements PacketReceive
         return item == null ? ItemStack.EMPTY : item;
     }
 
-    private ItemStack getByEquipmentType(EquipmentType type) {
+    ItemStack getByEquipmentType(EquipmentType type) {
         return switch (type) {
             case HEAD -> getHelmet();
             case CHEST -> getChestplate();
@@ -181,112 +197,20 @@ public class CompensatedInventory extends GrimProcessor implements PacketReceive
     @Override
     public void onPacketReceive(final PacketReceiveEvent event) {
         if (event.getPacketType() == PacketType.Play.Client.USE_ITEM) {
-            WrapperPlayClientUseItem item = new WrapperPlayClientUseItem(event);
-
-            ItemStack use = item.getHand() == InteractionHand.MAIN_HAND ? getHeldItem() : getOffHand();
-
-            EquipmentType equipmentType = EquipmentType.getEquipmentSlotForItem(use);
-            if (equipmentType != null) {
-                int slot;
-                switch (equipmentType) {
-                    case HEAD -> slot = Inventory.SLOT_HELMET;
-                    case CHEST -> slot = Inventory.SLOT_CHESTPLATE;
-                    case LEGS -> slot = Inventory.SLOT_LEGGINGS;
-                    case FEET -> slot = Inventory.SLOT_BOOTS;
-                    default -> {
-                        return; // Not armor, therefore we shouldn't run this code
-                    }
-                }
-
-                ItemStack currentEquippedItem = getByEquipmentType(equipmentType);
-                // Only 1.19.4+ clients support swapping with non-empty items
-                if (player.getClientVersion().isOlderThan(ClientVersion.V_1_19_4) && !currentEquippedItem.isEmpty())
-                    return;
-
-                // 1.19.4+ clients support swapping with non-empty items
-                int swapItemSlot = item.getHand() == InteractionHand.MAIN_HAND ? inventory.getSelected() + Inventory.HOTBAR_OFFSET : Inventory.SLOT_OFFHAND;
-
-                // Mojang implemented this stupidly, I rewrote their item swap code to make it somewhat cleaner.
-                // Slot in hotbar
-                inventory.getInventoryStorage().handleClientClaimedSlotSet(swapItemSlot);
-                inventory.getInventoryStorage().setItem(swapItemSlot, currentEquippedItem);
-
-                // Equipment slot
-                inventory.getInventoryStorage().handleClientClaimedSlotSet(slot);
-                inventory.getInventoryStorage().setItem(slot, use);
-            }
+            CompensatedInventoryReceiveHandler.handleUseItemArmorSwap(this, player, event);
         } else if (event.getPacketType() == PacketType.Play.Client.PLAYER_DIGGING) {
-            WrapperPlayClientPlayerDigging dig = new WrapperPlayClientPlayerDigging(event);
-
-            // 1.8 clients don't predict dropping items
-            if (player.getClientVersion().isOlderThanOrEquals(ClientVersion.V_1_8)) return;
-
-            if (dig.getAction() == DiggingAction.DROP_ITEM) {
-                ItemStack heldItem = getHeldItem();
-                if (heldItem != null) {
-                    heldItem.setAmount(heldItem.getAmount() - 1);
-                    if (heldItem.getAmount() <= 0) {
-                        heldItem = null;
-                    }
-                }
-                inventory.setHeldItem(heldItem);
-                inventory.getInventoryStorage().handleClientClaimedSlotSet(Inventory.HOTBAR_OFFSET + player.packetStateData.lastSlotSelected);
-            }
-
-            if (dig.getAction() == DiggingAction.DROP_ITEM_STACK) {
-                inventory.setHeldItem(null);
-                inventory.getInventoryStorage().handleClientClaimedSlotSet(Inventory.HOTBAR_OFFSET + player.packetStateData.lastSlotSelected);
-            }
+            CompensatedInventoryReceiveHandler.handlePlayerDiggingDrop(this, player, event);
         } else if (event.getPacketType() == PacketType.Play.Client.HELD_ITEM_CHANGE) {
             final int slot = new WrapperPlayClientHeldItemChange(event).getSlot();
-
-            // Stop people from spamming the server with an out-of-bounds exception
             if (slot > 8 || slot < 0) return;
 
             // set this before we change the selected slot so we get the previous item held
             this.startOfTickStack = getHeldItem();
             inventory.setSelected(slot);
         } else if (event.getPacketType() == PacketType.Play.Client.CREATIVE_INVENTORY_ACTION) {
-            WrapperPlayClientCreativeInventoryAction action = new WrapperPlayClientCreativeInventoryAction(event);
-            if (player.gamemode != GameMode.CREATIVE) return;
-
-            boolean valid = action.getSlot() >= 1 &&
-                    (PacketEvents.getAPI().getServerManager().getVersion().isNewerThan(ServerVersion.V_1_8) ?
-                            action.getSlot() <= 45 : action.getSlot() < 45);
-
-            if (valid) {
-                inventory.getSlot(action.getSlot()).set(action.getItemStack());
-                inventory.getInventoryStorage().handleClientClaimedSlotSet(action.getSlot());
-            }
+            CompensatedInventoryReceiveHandler.handleCreativeInventoryAction(this, player, event);
         } else if (event.getPacketType() == PacketType.Play.Client.CLICK_WINDOW && !event.isCancelled()) {
-            WrapperPlayClientClickWindow click = new WrapperPlayClientClickWindow(event);
-
-            // How is this possible? Maybe transaction splitting.
-            if (click.getWindowId() != openWindowID) {
-                return;
-            }
-
-            // Don't care about this click since we can't track it.
-            if (menu instanceof NotImplementedMenu) {
-                return;
-            }
-
-            // Mark the slots the player has changed as changed, then continue simulating what they changed
-            Optional<Map<Integer, ItemStack>> slots = click.getSlots();
-            slots.ifPresent(integerItemStackMap -> integerItemStackMap.keySet().forEach(this::markPlayerSlotAsChanged));
-
-            // 0 for left click
-            // 1 for right click
-            int button = click.getButton();
-            // Offset by the number of slots in the inventory actively open
-            // Is -999 when clicking off the screen
-            int slot = click.getSlot();
-            // Self-explanatory, look at the enum's values
-            WrapperPlayClientClickWindow.WindowClickType clickType = click.getWindowClickType();
-
-            if (slot == -1 || slot == -999 || slot < menu.getSlots().size()) {
-                menu.doClick(button, slot, clickType);
-            }
+            CompensatedInventoryReceiveHandler.handleClickWindow(this, player, event);
         } else if (event.getPacketType() == PacketType.Play.Client.CLOSE_WINDOW) {
             this.closeActiveInventory();
         } else if (isTickPacket(event.getPacketType())) {
@@ -299,7 +223,7 @@ public class CompensatedInventory extends GrimProcessor implements PacketReceive
         if (place.hand == InteractionHand.MAIN_HAND) {
             inventory.getInventoryStorage().handleClientClaimedSlotSet(Inventory.HOTBAR_OFFSET + player.packetStateData.lastSlotSelected);
         } else {
-            inventory.getInventoryStorage().handleServerCorrectSlot(Inventory.SLOT_OFFHAND);
+            inventory.getInventoryStorage().handleClientClaimedSlotSet(Inventory.SLOT_OFFHAND);
         }
     }
 
@@ -382,6 +306,9 @@ public class CompensatedInventory extends GrimProcessor implements PacketReceive
                 if (!isPacketInventoryActive && forceUpdate) {
                     isPacketInventoryActive = true;
                     updatedValue.set(true);
+                    if (menu.equals(inventory)) {
+                        needResend = false;
+                    }
                 }
             });
 
@@ -420,15 +347,16 @@ public class CompensatedInventory extends GrimProcessor implements PacketReceive
         // This packet replaces SET_SLOT for player inventory for 1.21.2+
         if (event.getPacketType() == PacketType.Play.Server.SET_PLAYER_INVENTORY) {
             WrapperPlayServerSetPlayerInventory slot = new WrapperPlayServerSetPlayerInventory(event);
-            final int slotID = slot.getSlot();
-            final ItemStack item = slot.getStack();
+            final int storageSlot = InventorySlotMapper.playerInventorySlotToStorage(slot.getSlot());
+            if (storageSlot >= 0) {
+                final ItemStack item = slot.getStack();
+                inventory.getInventoryStorage().handleServerCorrectSlot(storageSlot);
 
-            inventory.getInventoryStorage().handleServerCorrectSlot(slotID);
-
-            player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get(), () -> {
-                if (!isPacketInventoryActive) return;
-                inventory.getSlot(slotID).set(item);
-            });
+                player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get(), () -> {
+                    if (!isPacketInventoryActive) return;
+                    inventory.getInventoryStorage().setItem(storageSlot, item);
+                });
+            }
         }
 
         // Also 1:1 MCP
@@ -442,9 +370,15 @@ public class CompensatedInventory extends GrimProcessor implements PacketReceive
             final ItemStack item = slot.getItem();
 
             if (inventoryID == -2) { // Direct inventory change
-                inventory.getInventoryStorage().handleServerCorrectSlot(slotID);
+                int storageSlot = InventorySlotMapper.playerInventorySlotToStorage(slotID);
+                if (storageSlot >= 0) {
+                    inventory.getInventoryStorage().handleServerCorrectSlot(storageSlot);
+                }
             } else if (inventoryID == 0) { // Inventory change through window ID, no crafting result
-                inventory.getInventoryStorage().handleServerCorrectSlot(slotID);
+                int storageSlot = InventorySlotMapper.playerMenuSlotToStorage(inventory, slotID);
+                if (storageSlot >= 0) {
+                    inventory.getInventoryStorage().handleServerCorrectSlot(storageSlot);
+                }
             } else {
                 markServerForChangingSlot(slotID, inventoryID);
             }
@@ -456,8 +390,9 @@ public class CompensatedInventory extends GrimProcessor implements PacketReceive
                 if (inventoryID == -1) { // Carried item
                     inventory.setCarried(item);
                 } else if (inventoryID == -2) { // Direct inventory change (only applied if valid slot)
-                    if (inventory.getInventoryStorage().getSize() > slotID && slotID >= 0) {
-                        inventory.getInventoryStorage().setItem(slotID, item);
+                    int storageSlot = InventorySlotMapper.playerInventorySlotToStorage(slotID);
+                    if (storageSlot >= 0 && storageSlot < inventory.getInventoryStorage().getSize()) {
+                        inventory.getInventoryStorage().setItem(storageSlot, item);
                     }
                 } else if (inventoryID == 0) { // Player inventory
                     // This packet can only be used to edit the hotbar and offhand of the player's inventory if
@@ -477,7 +412,9 @@ public class CompensatedInventory extends GrimProcessor implements PacketReceive
      * Closes the player's currently open inventory on the client by resetting to the player's inventory.
      */
     private void closeActiveInventory() {
-        isPacketInventoryActive = true;
+        if (!needResend) {
+            isPacketInventoryActive = true;
+        }
         openWindowID = 0;
         menu = inventory;
         menu.setCarried(ItemStack.EMPTY); // Reset carried item

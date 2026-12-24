@@ -8,6 +8,7 @@ import ac.grim.grimac.utils.inventory.slot.Slot;
 import ac.grim.grimac.utils.lists.CorrectingPlayerInventoryStorage;
 import com.github.retrooper.packetevents.protocol.item.ItemStack;
 import com.github.retrooper.packetevents.protocol.item.type.ItemType;
+import com.github.retrooper.packetevents.protocol.item.type.ItemTypes;
 import com.github.retrooper.packetevents.protocol.player.GameMode;
 import lombok.Getter;
 import org.jetbrains.annotations.Range;
@@ -76,6 +77,21 @@ public class Inventory extends AbstractContainerMenu {
             }
         }
         return false;
+    }
+
+    public int countArrows() {
+        int total = 0;
+        for (int i = ITEMS_START; i <= ITEMS_END && i < inventoryStorage.getSize(); ++i) {
+            ItemStack stack = inventoryStorage.getItem(i);
+            if (!stack.isEmpty() && isArrowType(stack.getType())) {
+                total += stack.getAmount();
+            }
+        }
+        return total;
+    }
+
+    public static boolean isArrowType(ItemType type) {
+        return type == ItemTypes.ARROW || type == ItemTypes.TIPPED_ARROW || type == ItemTypes.SPECTRAL_ARROW;
     }
 
     public ItemStack getHotbar(@Range(from = 0, to = 8) int slot) {

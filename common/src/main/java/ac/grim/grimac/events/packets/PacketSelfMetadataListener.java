@@ -4,9 +4,11 @@ import ac.grim.grimac.GrimAPI;
 import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.utils.data.SprintingState;
 import ac.grim.grimac.utils.nmsutil.WatchableIndexUtil;
+import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.event.PacketListenerAbstract;
 import com.github.retrooper.packetevents.event.PacketListenerPriority;
 import com.github.retrooper.packetevents.event.PacketSendEvent;
+import com.github.retrooper.packetevents.manager.server.ServerVersion;
 import com.github.retrooper.packetevents.protocol.entity.data.EntityData;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.protocol.player.ClientVersion;
@@ -187,23 +189,39 @@ public class PacketSelfMetadataListener extends PacketListenerAbstract {
                 // This was added for stuff like shields, but IMO it really should be all client sided
                 boolean isActive = (data & 0x1) != 0;
                 boolean isOffhand = (data & 0x2) != 0;
-                InteractionHand hand = isOffhand ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
+                boolean serverHasOffhand = PacketEvents.getAPI().getServerManager().getVersion().isNewerThanOrEquals(ServerVersion.V_1_9);
+                InteractionHand hand = serverHasOffhand && isOffhand ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
 
-                player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get(), () -> {
+                final int seq = player.packetStateData.nextMetaUseSeq();
+                if (isActive) {
+                    player.packetStateData.receivedMetaTrueSinceUse = true;
+                    player.packetStateData.cancelPendingUseAntiStick();
+                }
+
+                final int markedTransaction = player.lastTransactionSent.get();
+                final int postTransaction = markedTransaction + 1;
+                final int slotAtMeta = player.packetStateData.lastSlotSelected;
+
+                player.latencyUtils.addRealTimeTask(markedTransaction, () -> {
                     // A delayed post-transaction must not disable NoSlow.
                     if (!isActive || player.packetStateData.itemInUseHand != hand) {
                         player.packetStateData.setSlowedByUsingItem(false);
                     }
                 });
 
-                int markedTransaction = player.lastTransactionSent.get();
-
                 // Player has gotten this packet
-                player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get() + 1, () -> {
+                player.latencyUtils.addRealTimeTask(postTransaction, () -> {
+                    if (player.packetStateData.metaUseSeq.get() == seq) {
+                        player.packetStateData.cancelPendingMetaTimeout();
+                    }
+
                     // If the player hasn't overridden this packet by using or stopping using an item
                     // Vanilla update order: Receive this -> process new interacts
                     // Grim update order: Process new interacts -> receive this
                     if (player.packetStateData.slowedByUsingItemTransaction < markedTransaction) {
+                        if (isActive && ItemUseStateHelper.isHandEmptyForMetaGate(player, hand)) {
+                            return;
+                        }
                         player.packetStateData.setSlowedByUsingItem(isActive);
 
                         if (isActive) {
@@ -213,7 +231,13 @@ public class PacketSelfMetadataListener extends PacketListenerAbstract {
                 });
 
                 // Yes, we do have to use a transaction for eating as otherwise it can desync much easier
-                event.getTasksAfterSend().add(player::sendTransaction);
+                event.getTasksAfterSend().add(() -> {
+                    player.sendTransaction();
+                    if (isActive) {
+                        ItemUseStateHelper.scheduleMetaUseTimeout(
+                                player, hand, markedTransaction, postTransaction, seq, slotAtMeta);
+                    }
+                });
             }
         }
     }
