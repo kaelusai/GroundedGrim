@@ -2,6 +2,7 @@ package ac.grim.grimac.predictionengine;
 
 import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.predictionengine.predictions.PredictionEngine;
+import ac.grim.grimac.predictionengine.predictions.input.InputTransformer;
 import ac.grim.grimac.utils.collisions.CollisionData;
 import ac.grim.grimac.utils.collisions.datatypes.CollisionBox;
 import ac.grim.grimac.utils.collisions.datatypes.SimpleCollisionBox;
@@ -370,6 +371,8 @@ public class PointThreeEstimator {
 
         boolean couldStep = player.isPointThree() && checkForGround(player.clientVelocity.getY());
 
+        double effectiveHorizontalSpeed = getEffectiveHorizontalBrakingSpeed(speed);
+
         // Takes 0.01 millis, on average, to compute... this should be improved eventually
         for (VectorData data : init) {
             // Try to get the vector as close to zero as possible to give the best chance at 0.03...
@@ -383,7 +386,7 @@ public class PointThreeEstimator {
 
             // We need to do hypot calculations for all 3 axis
             // sqrt(sqrt(x^2 + z^2)^2 + y^2) = hypot(x, z, y)
-            double minHorizLength = Math.max(0, Math.hypot(collisionResult.getX(), collisionResult.getZ()) - speed);
+            double minHorizLength = Math.max(0, Math.hypot(collisionResult.getX(), collisionResult.getZ()) - effectiveHorizontalSpeed);
             // Detection > 100% falseless for explosions and knockback... disappearing blocks below player is rare
             // plus we should be able to detect 0.03 with the other vectors anyways
             boolean forcedNo003 = data.isExplosion() || data.isKnockback();
@@ -398,6 +401,16 @@ public class PointThreeEstimator {
 
         // As long as we are mathematically correct here, this should be perfectly accurate
         return minimum < player.getMovementThreshold();
+    }
+
+    private double getEffectiveHorizontalBrakingSpeed(float speed) {
+        if (player.packetStateData.isSlowedByUsingItem()
+                && !player.inVehicle()
+                && player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_9)) {
+            float itemMult = InputTransformer.MODERN_INPUT_TRANSFORMER.getItemUseSpeedMultiplier(player);
+            return speed * Math.max(0.0F, itemMult);
+        }
+        return speed;
     }
 
     public double getHorizontalFluidPushingUncertainty(VectorData vector) {

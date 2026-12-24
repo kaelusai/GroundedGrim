@@ -9,11 +9,11 @@ import ac.grim.grimac.utils.math.Vector3dm;
 
 public class FloatInputTransformer implements InputTransformer<FloatInput> { // 1.7 - 1.13.2
     @Override
-    public FloatInput transformInputsToVector(GrimPlayer player, int sideways, int vertical, int forward) {
+    public FloatInput transformInputsToVector(GrimPlayer player, int sideways, int forward, boolean slowedByUsingItem, boolean slowMovement) {
         float bestPossibleX;
         float bestPossibleZ;
 
-        if (player.isSlowMovement) {
+        if (slowMovement) {
             bestPossibleX = sideways * player.sneakingSpeedMultiplier;
             bestPossibleZ = forward * player.sneakingSpeedMultiplier;
         } else {
@@ -21,7 +21,7 @@ public class FloatInputTransformer implements InputTransformer<FloatInput> { // 
             bestPossibleZ = GrimMath.clamp(forward, -1, 1);
         }
 
-        if (player.packetStateData.isSlowedByUsingItem()) {
+        if (slowedByUsingItem) {
             bestPossibleX *= 0.2F;
             bestPossibleZ *= 0.2F;
         }

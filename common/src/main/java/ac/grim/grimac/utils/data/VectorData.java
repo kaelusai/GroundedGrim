@@ -15,6 +15,10 @@ public class VectorData {
     public Vector3dm vector;
     public @MonotonicNonNull Vector3dm input;
     public IndexedVector3d stuckSpeedMultiplier = StuckSpeed.NONE;
+    public byte rawStrafe;
+    public byte rawForward;
+    public boolean slowMovement;
+    public boolean hasInput;
 
     @Getter
     private boolean isKnockback, firstBreadKb, isExplosion, firstBreadExplosion, isTrident, isZeroPointZeroThree, isSwimHop, isFlipSneaking, isFlipItem, isJump, isAttackSlow, isFireworkBoost;
@@ -41,6 +45,10 @@ public class VectorData {
             isFireworkBoost = lastVector.isFireworkBoost;
             input = lastVector.input;
             stuckSpeedMultiplier = lastVector.stuckSpeedMultiplier;
+            rawStrafe = lastVector.rawStrafe;
+            rawForward = lastVector.rawForward;
+            slowMovement = lastVector.slowMovement;
+            hasInput = lastVector.hasInput;
         }
 
         addVectorType(vectorType);

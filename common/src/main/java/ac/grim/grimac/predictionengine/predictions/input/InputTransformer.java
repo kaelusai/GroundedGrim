@@ -13,7 +13,12 @@ public interface InputTransformer<INPUT extends Input> {
     DoubleInputTransformer DOUBLE_INPUT_TRANSFORMER = new DoubleInputTransformer();
     ModernInputTransformer MODERN_INPUT_TRANSFORMER = new ModernInputTransformer();
 
-    INPUT transformInputsToVector(GrimPlayer player, int sideways, int vertical, int forward);
+    INPUT transformInputsToVector(GrimPlayer player, int sideways, int forward, boolean slowedByUsingItem, boolean slowMovement);
+
+    default INPUT transformInputsToVector(GrimPlayer player, int sideways, int vertical, int forward) {
+        return transformInputsToVector(player, sideways, forward,
+                player.packetStateData.isSlowedByUsingItem(), player.isSlowMovement);
+    }
 
     Vector3dm getMovementResultFromInput(GrimPlayer player, Input inputVector, float speed, float yaw);
 

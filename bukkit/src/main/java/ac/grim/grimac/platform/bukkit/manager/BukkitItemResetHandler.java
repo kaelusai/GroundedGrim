@@ -1,12 +1,19 @@
 package ac.grim.grimac.platform.bukkit.manager;
 
+import ac.grim.grimac.GrimAPI;
 import ac.grim.grimac.platform.api.manager.ItemResetHandler;
 import ac.grim.grimac.platform.api.player.PlatformPlayer;
 import ac.grim.grimac.platform.bukkit.utils.reflection.PaperUtils;
+import ac.grim.grimac.player.GrimPlayer;
+import ac.grim.grimac.utils.inventory.Inventory;
 import ac.grim.grimac.utils.reflection.ReflectionUtils;
 import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.manager.server.ServerVersion;
+import com.github.retrooper.packetevents.protocol.item.ItemStack;
+import com.github.retrooper.packetevents.protocol.player.ClientVersion;
 import com.github.retrooper.packetevents.protocol.player.InteractionHand;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSetSlot;
+import io.github.retrooper.packetevents.util.SpigotConversionUtil;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
@@ -38,6 +45,17 @@ public class BukkitItemResetHandler implements ItemResetHandler {
     @Override
     public boolean isUsingItem(@Nullable PlatformPlayer player) {
         return player != null && isUsingItem.test((Player) player.getNative());
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void resyncLegacyHeldSlot(Player bukkitPlayer) {
+        GrimPlayer grimPlayer = GrimAPI.INSTANCE.getPlayerDataManager().getPlayer(bukkitPlayer.getUniqueId());
+        if (grimPlayer == null || grimPlayer.getClientVersion().isNewerThan(ClientVersion.V_1_8)) {
+            return;
+        }
+        int heldSlot = bukkitPlayer.getInventory().getHeldItemSlot();
+        ItemStack heldItem = SpigotConversionUtil.fromBukkitItemStack(bukkitPlayer.getInventory().getItemInHand());
+        grimPlayer.user.sendPacket(new WrapperPlayServerSetSlot(0, 0, Inventory.HOTBAR_OFFSET + heldSlot, heldItem));
     }
 
     static {
@@ -177,14 +195,28 @@ public class BukkitItemResetHandler implements ItemResetHandler {
 
                 if (legacy) { // 1.8.8
                     resetItemUsage = player -> {
-                        try {
-                            method.invoke(getHandle.invoke(player));
+                        Runnable task = () -> {
+                            try {
+                                boolean wasUsing = isUsingItem.test(player);
+                                method.invoke(getHandle.invoke(player));
 
-                            // in 1.8 we need to resync item usage manually,
-                            // only do so if the player is using an item
-                            if (isUsingItem.test(player)) player.updateInventory();
-                        } catch (IllegalAccessException | InvocationTargetException e) {
-                            throw new RuntimeException(e);
+                                // In 1.8 we need to resync item usage manually for <= 1.8 clients,
+                                // only do so if the player was using an item before stopping usage.
+                                if (wasUsing) {
+                                    resyncLegacyHeldSlot(player);
+                                }
+                            } catch (IllegalAccessException | InvocationTargetException e) {
+                                throw new RuntimeException(e);
+                            }
+                        };
+                        if (Bukkit.isPrimaryThread()) {
+                            task.run();
+                        } else {
+                            GrimPlayer grimPlayer = GrimAPI.INSTANCE.getPlayerDataManager().getPlayer(player.getUniqueId());
+                            if (grimPlayer != null && grimPlayer.platformPlayer != null) {
+                                GrimAPI.INSTANCE.getScheduler().getEntityScheduler().execute(
+                                        grimPlayer.platformPlayer, GrimAPI.INSTANCE.getGrimPlugin(), task, null, 0);
+                            }
                         }
                     };
                 } else if (setLivingEntityFlag == null) { // 1.9-1.18.2

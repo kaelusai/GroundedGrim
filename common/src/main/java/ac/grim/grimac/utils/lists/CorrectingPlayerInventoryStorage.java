@@ -55,18 +55,34 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
     // A list of predictions the client has made for inventory changes
     // Remove if the server rejects these changes
     private final Map<Integer, Integer> pendingFinalizedSlot = new ConcurrentHashMap<>();
+    // Slots emptied by client-predicted DROP/CLICK actions (distinct from pendingFinalizedSlot)
+    private final Map<Integer, Integer> clientClaimedEmptySlots = new ConcurrentHashMap<>();
 
     public CorrectingPlayerInventoryStorage(GrimPlayer player, int size) {
         super(size);
         this.player = player;
     }
 
+    private static int currentTick() {
+        return GrimAPI.INSTANCE.getTickManager() != null ? GrimAPI.INSTANCE.getTickManager().currentTick : 0;
+    }
+
     // 1.17+ clients send what slots they have changed.  This makes our jobs much easier.
     // Required as server now only sends changes if client disagrees with them.
     public void handleClientClaimedSlotSet(int slotID) {
         if (slotID >= 0 && slotID <= Inventory.ITEMS_END) {
-            pendingFinalizedSlot.put(slotID, GrimAPI.INSTANCE.getTickManager().currentTick + 5);
+            pendingFinalizedSlot.put(slotID, currentTick() + 5);
         }
+    }
+
+    public void handleClientClaimedEmpty(int slotID) {
+        if (slotID >= 0 && slotID <= Inventory.ITEMS_END) {
+            clientClaimedEmptySlots.put(slotID, currentTick() + 5);
+        }
+    }
+
+    public boolean isClientClaimedEmpty(int slotID) {
+        return clientClaimedEmptySlots.containsKey(slotID);
     }
 
     public void handleServerCorrectSlot(int slotID) {
@@ -84,10 +100,15 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
 
         // If the server is currently sending a packet to the player AND it is the final change to the slot
         // OR, the client was in control of setting this slot
-        if (finalTransaction == -1 || player.lastTransactionReceived.get() >= finalTransaction) {
+        boolean serverFinalized = finalTransaction != -1 && player.lastTransactionReceived.get() >= finalTransaction;
+        if (finalTransaction == -1 || serverFinalized) {
             // This is the last change for this slot, try to resync this slot if possible
-            pendingFinalizedSlot.put(item, GrimAPI.INSTANCE.getTickManager().currentTick + 5);
+            pendingFinalizedSlot.put(item, currentTick() + 5);
             serverIsCurrentlyProcessingThesePredictions.remove(item);
+        }
+
+        if (serverFinalized || (stack != null && !stack.isEmpty())) {
+            clientClaimedEmptySlots.remove(item);
         }
 
         super.setItem(item, stack);
@@ -122,28 +143,25 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
         }
     }
 
-    // Taken from https://www.spigotmc.org/threads/mapping-protocol-to-bukkit-slots.577724/
-    public static int getBukkitSlot(int packetSlot) {
-        // 0 -> 5 are crafting slots, don't exist in bukkit
-        if (packetSlot <= 4) {
+    public static int getBukkitSlot(int storageSlot) {
+        // 0..3 are crafting slots and 8 is unused in Grim storage, none exist in Bukkit
+        if (storageSlot < 4 || storageSlot == 8) {
             return -1;
         }
-        // 5 -> 8 are armor slots in protocol, ordered helmets to boots
-        if (packetSlot <= 8) {
-            // 36 -> 39 are armor slots in bukkit, ordered boots to helmet. tbh I got this from trial and error.
-            return (7 - packetSlot) + 36;
+        // 4..7 are armor slots (helmet..boots), mapped to Bukkit 39..36
+        if (storageSlot <= 7) {
+            return (7 - storageSlot) + 36;
         }
-        // By a coincidence, non-hotbar inventory slots match.
-        if (packetSlot <= 35) {
-            return packetSlot;
+        // 9..35 match Bukkit main inventory slots
+        if (storageSlot <= 35) {
+            return storageSlot;
         }
-        // 36 -> 44 are hotbar slots in protocol
-        if (packetSlot <= 44) {
-            // 0 -> 9 are hotbar slots in bukkit
-            return packetSlot - 36;
+        // 36..44 are hotbar slots, mapped to Bukkit 0..8
+        if (storageSlot <= 44) {
+            return storageSlot - 36;
         }
-        // 45 is offhand in packet, it is 40 in bukkit
-        if (PacketEvents.getAPI().getServerManager().getVersion().isNewerThanOrEquals(ServerVersion.V_1_9) && packetSlot == 45) {
+        // 45 is offhand, mapped to Bukkit 40 on 1.9+
+        if (storageSlot == 45 && PacketEvents.getAPI().getServerManager().getVersion().isNewerThanOrEquals(ServerVersion.V_1_9)) {
             return 40;
         }
         return -1;
@@ -153,12 +171,17 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
         if (player.platformPlayer == null) return;
 
         // Loop all slot changes the client has predicted and check that the server has accepted them
-        int tickID = GrimAPI.INSTANCE.getTickManager().currentTick;
+        int tickID = currentTick();
         for (Iterator<Map.Entry<Integer, Integer>> it = pendingFinalizedSlot.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<Integer, Integer> entry = it.next();
             // If x ticks have passed, check the slot is equal to the server slot and remove
             if (entry.getValue() <= tickID) {
                 checkThatBukkitIsSynced(entry.getKey());
+                it.remove();
+            }
+        }
+        for (Iterator<Map.Entry<Integer, Integer>> it = clientClaimedEmptySlots.entrySet().iterator(); it.hasNext(); ) {
+            if (it.next().getValue() <= tickID) {
                 it.remove();
             }
         }

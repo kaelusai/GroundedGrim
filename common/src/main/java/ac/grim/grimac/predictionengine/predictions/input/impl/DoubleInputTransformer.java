@@ -10,12 +10,12 @@ import ac.grim.grimac.utils.math.VectorUtils;
 
 public class DoubleInputTransformer implements InputTransformer<DoubleInput> { // 1.14 - 1.21.4
     @Override
-    public DoubleInput transformInputsToVector(GrimPlayer player, int sideways, int vertical, int forward) {
+    public DoubleInput transformInputsToVector(GrimPlayer player, int sideways, int forward, boolean slowedByUsingItem, boolean slowMovement) {
         float bestPossibleX;
         float bestPossibleZ;
 
         // Slow movement was determined by the previous pose
-        if (player.isSlowMovement) {
+        if (slowMovement) {
             bestPossibleX = sideways * player.sneakingSpeedMultiplier;
             bestPossibleZ = forward * player.sneakingSpeedMultiplier;
         } else {
@@ -23,7 +23,7 @@ public class DoubleInputTransformer implements InputTransformer<DoubleInput> { /
             bestPossibleZ = GrimMath.clamp(forward, -1, 1);
         }
 
-        if (player.packetStateData.isSlowedByUsingItem()) {
+        if (slowedByUsingItem) {
             bestPossibleX *= 0.2F;
             bestPossibleZ *= 0.2F;
         }

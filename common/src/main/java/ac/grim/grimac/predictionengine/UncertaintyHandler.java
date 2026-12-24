@@ -382,6 +382,27 @@ public class UncertaintyHandler {
         return Math.max(0, offset);
     }
 
+    public double reduceNoSlowOffset(double offset) {
+        boolean isElytraFlight = player.isGliding && player.wasGliding;
+
+        if (player.uncertaintyHandler.lastHardCollidingLerpingEntity.hasOccurredSince(3)) {
+            offset -= isElytraFlight ? 0.3 : 1.2;
+        }
+
+        if (player.uncertaintyHandler.lastTouchingWater.hasOccurredSince(3) && (player.isGliding || player.wasGliding)
+                && player.fireworks.getMaxFireworksAppliedPossible() > 0) {
+            offset -= 0.05;
+        }
+
+        if (player.uncertaintyHandler.isOrWasNearGlitchyBlock) {
+            offset -= isElytraFlight ? 0.05 : 0.25;
+        }
+
+        // Omit vertical bouncy-block -0.03 reduction: horizontal slime drag is already in the velocity box
+        // and vertical uncertainty does not affect horizontal NoSlow projection.
+        return Math.max(0, offset);
+    }
+
     public void checkForHardCollision() {
         // Look for boats the player could collide with
         if (hasHardCollision()) player.uncertaintyHandler.lastHardCollidingLerpingEntity.reset();

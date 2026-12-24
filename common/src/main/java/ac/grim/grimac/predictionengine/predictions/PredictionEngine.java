@@ -90,6 +90,7 @@ public class PredictionEngine {
         Vector3dm beforeCollisionMovement = null;
         Vector3dm realBeforeCollisionMovement = null;
         Vector3dm originalClientVel = player.clientVelocity.clone();
+        NoSlowPredictionAnalyzer noSlowAnalyzer = NoSlowPredictionAnalyzer.createIfActive(this, player, speed, originalClientVel);
 
         SimpleCollisionBox originalBB = player.boundingBox;
         // 0.03 doesn't exist with vehicles, thank god
@@ -108,7 +109,10 @@ public class PredictionEngine {
             Vector3dm bestTheoreticalCollisionResult = VectorUtils.cutBoxToVector(player.actualMovement, new SimpleCollisionBox(0, Math.min(0, primaryPushMovement.getY()), 0, primaryPushMovement.getX(), Math.max(stepUpHeight, primaryPushMovement.getY()), primaryPushMovement.getZ()).sort());
             // Check if this vector could ever possible beat the last vector in terms of accuracy
             // This is quite a good optimization :)
-            if (bestTheoreticalCollisionResult.distanceSquared(player.actualMovement) > bestInput && !clientVelAfterInput.isKnockback() && !clientVelAfterInput.isExplosion()) {
+            if (bestTheoreticalCollisionResult.distanceSquared(player.actualMovement) > bestInput
+                    && !clientVelAfterInput.isKnockback()
+                    && !clientVelAfterInput.isExplosion()
+                    && (noSlowAnalyzer == null || !noSlowAnalyzer.couldImprove(clientVelAfterInput, bestTheoreticalCollisionResult, player.actualMovement))) {
                 continue;
             }
 
@@ -131,9 +135,8 @@ public class PredictionEngine {
                 player.skippedTickInActualMovement = true;
             }
 
-            boolean checkNoSlow = player.packetStateData.isSlowedByUsingItem() && !clientVelAfterInput.isFlipItem();
             double reducedOffset = 0;
-            if (clientVelAfterInput.isKnockback() || clientVelAfterInput.isExplosion() || checkNoSlow) {
+            if (clientVelAfterInput.isKnockback() || clientVelAfterInput.isExplosion()) {
                 reducedOffset = player.uncertaintyHandler.reduceOffset(Math.sqrt(resultAccuracy));
             }
 
@@ -160,11 +163,8 @@ public class PredictionEngine {
                 }
             }
 
-            // Whatever, if someone uses phase or something they will get caught by everything else...
-            // Unlike knockback/explosions, there is no reason to force collisions to run to check it.
-            // As not flipping item is preferred... it gets ran before any other options
-            if (checkNoSlow) {
-                player.checkManager.getNoSlow().handlePredictionAnalysis(reducedOffset);
+            if (noSlowAnalyzer != null) {
+                noSlowAnalyzer.consider(clientVelAfterInput, outputVel, realPrimaryPushMovement, player.actualMovement);
             }
 
             if (player.checkManager.getKnockbackHandler().shouldIgnoreForPrediction(clientVelAfterInput) ||
@@ -187,9 +187,16 @@ public class PredictionEngine {
             }
 
             // Close enough, there's no reason to continue our predictions (if either kb or explosion will flag, continue searching)
-            if (bestInput < 1e-5 * 1e-5 && !player.checkManager.getKnockbackHandler().wouldFlag() && !player.checkManager.getExplosionHandler().wouldFlag()) {
+            if (bestInput < 1e-5 * 1e-5
+                    && !player.checkManager.getKnockbackHandler().wouldFlag()
+                    && !player.checkManager.getExplosionHandler().wouldFlag()
+                    && (noSlowAnalyzer == null || !noSlowAnalyzer.shouldKeepSearching(bestCollisionVel))) {
                 break;
             }
+        }
+
+        if (noSlowAnalyzer != null) {
+            noSlowAnalyzer.finish(bestCollisionVel, originalBB, pointThreeThanksMojang);
         }
 
         Objects.requireNonNull(bestCollisionVel, "bestCollisionVel");
@@ -209,7 +216,7 @@ public class PredictionEngine {
         return beforeCollisionMovement;
     }
 
-    private Triple<Vector3dm, Vector3dm, Vector3dm> doSeekingWallCollisions(GrimPlayer player, Vector3dm primaryPushMovement, Vector3dm originalClientVel, VectorData clientVelAfterInput) {
+    Triple<Vector3dm, Vector3dm, Vector3dm> doSeekingWallCollisions(GrimPlayer player, Vector3dm primaryPushMovement, Vector3dm originalClientVel, VectorData clientVelAfterInput) {
         boolean vehicleKB = player.inVehicle() && clientVelAfterInput.isKnockback() && clientVelAfterInput.vector.getY() == 0;
         // Extra collision epsilon required for vehicles to be accurate
         double xAdditional = Math.signum(primaryPushMovement.getX()) * SimpleCollisionBox.COLLISION_EPSILON;
@@ -963,6 +970,10 @@ public class PredictionEngine {
                                     .add(inputTransformer.getMovementResultFromInput(player, input, speed, player.yaw)),
                                     possibleLastTickOutput, VectorData.VectorType.InputResult);
                             result.input = input.vector();
+                            result.rawStrafe = (byte) strafe;
+                            result.rawForward = (byte) forward;
+                            result.slowMovement = player.isSlowMovement;
+                            result.hasInput = true;
 
                             if (!doStuckSpeed) {
                                 returnVectors.add(result);
