@@ -472,7 +472,12 @@ public class MovementCheckRunner extends GrimProcessor {
             player.uncertaintyHandler.lastFlyingStatusChange.reset();
 
         if (player.isGliding != player.wasGliding) {
-            player.uncertaintyHandler.lastGlidingChange.reset();
+            ElytraUncertainty.recordGlideStateChange(player);
+        }
+
+        if (player.likelyExplosions != null || player.firstBreadExplosion != null
+                || player.likelyKB != null || player.firstBreadKB != null) {
+            player.uncertaintyHandler.lastExplosionOrKb.reset();
         }
 
         if (!player.inVehicle() && (Math.abs(player.x) == 2.9999999E7D || Math.abs(player.z) == 2.9999999E7D)) {
@@ -649,7 +654,7 @@ public class MovementCheckRunner extends GrimProcessor {
         player.wasLastPredictionCompleteChecked = wasChecked;
 
         // Patch sprint jumping with elytra exploit
-        if (player.platformPlayer != null && player.isGliding && player.predictedVelocity.isJump() && player.isSprinting && !allowSprintJumpingWithElytra) {
+        if (player.platformPlayer != null && ElytraUncertainty.usedElytraPhysics(player) && player.predictedVelocity.isJump() && player.isSprinting && !allowSprintJumpingWithElytra) {
             SetbackTeleportUtil.SetbackPosWithVector lastKnownGoodPosition = player.getSetbackTeleportUtil().lastKnownGoodPosition;
             lastKnownGoodPosition.setVector(lastKnownGoodPosition.getVector().multiply(0.6 * 0.91, 1, 0.6 * 0.91));
             player.getSetbackTeleportUtil().executeNonSimulatingSetback();

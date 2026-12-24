@@ -1,6 +1,7 @@
 package ac.grim.grimac.predictionengine.movementtick;
 
 import ac.grim.grimac.player.GrimPlayer;
+import ac.grim.grimac.predictionengine.ElytraUncertainty;
 import ac.grim.grimac.predictionengine.EntityPushSimulator;
 import ac.grim.grimac.predictionengine.PlayerBaseTick;
 import ac.grim.grimac.predictionengine.blockeffects.PotentSulfurGeyser;
@@ -66,7 +67,15 @@ public class MovementTicker {
             playerBox.encompass(GetBoundingBox.getBoundingBoxFromPosAndSize(player, player.x, player.y, player.z, 0.6f, 1.8f).expand(player.getMovementThreshold()));
             playerBox.expand(0.2);
             // Lag-comp-widened probe: remember when a pushable entity was plausibly near (push-FP fix).
-            final SimpleCollisionBox playerBoxWide = playerBox.copy().expand(0.3);
+            // Use gliding hitbox height while gliding so flying overhead does not trigger ground-mob slack.
+            final SimpleCollisionBox playerBoxWide;
+            if (player.isGliding && player.wasGliding) {
+                SimpleCollisionBox glideBox = GetBoundingBox.getBoundingBoxFromPosAndSize(player, player.lastX, player.lastY, player.lastZ, 0.6f, 0.6f);
+                glideBox.encompass(GetBoundingBox.getBoundingBoxFromPosAndSize(player, player.x, player.y, player.z, 0.6f, 0.6f).expand(player.getMovementThreshold()));
+                playerBoxWide = glideBox.expand(0.5);
+            } else {
+                playerBoxWide = playerBox.copy().expand(0.3);
+            }
 
             final TeamHandler teamHandler = player.checkManager.get(TeamHandler.class);
             final EntityTeam playerTeam = teamHandler != null ? teamHandler.getPlayerTeam() : null;
@@ -74,7 +83,8 @@ public class MovementTicker {
                 // TODO actually handle entity collisions instead of this awfulness
                 SimpleCollisionBox entityBox = entity.getPossibleCollisionBoxes();
 
-                if (entity.isPushable() && playerBoxWide.isCollided(entityBox)
+                boolean isHardEntity = entity.isBoat || entity.getType() == EntityTypes.SHULKER || entity.isHappyGhast;
+                if (entity.isPushable() && !isHardEntity && playerBoxWide.isCollided(entityBox)
                         && (!serverSupported || EntityPredicates.canBePushedBy(teamHandler != null ? teamHandler.getEntityTeam(entity) : null, playerTeam))) {
                     player.uncertaintyHandler.lastPushableNear.reset();
                 }
@@ -369,6 +379,22 @@ public class MovementTicker {
         //
         // Also use magic value for gliding, as gliding isn't typical player movement
         if (zAxisCollision && xAxisCollision) {
+            if (player.isGliding) {
+                // Vanilla 1.14-1.18.1 only retains X momentum after an actual X wall collision,
+                // so slab/stair step-ups (which never zeroed X) must not grant +1.20 free acceleration.
+                if (player.horizontalCollision && player.clientVelocity.getX() == 0) {
+                    double lostX = Math.min(1.2, Math.abs(player.startTickClientVel.getX()));
+                    if (player.startTickClientVel.getX() > 0) {
+                        player.uncertaintyHandler.xPositiveUncertainty += lostX;
+                    } else if (player.startTickClientVel.getX() < 0) {
+                        player.uncertaintyHandler.xNegativeUncertainty -= lostX;
+                    }
+                    player.uncertaintyHandler.yNegativeUncertainty -= 0.05;
+                    player.uncertaintyHandler.yPositiveUncertainty += 0.05;
+                }
+                return;
+            }
+
             double playerSpeed = player.speed;
 
             if (player.wasTouchingWater) {
@@ -379,12 +405,6 @@ public class MovementTicker {
                 playerSpeed = swimSpeed;
             } else if (player.wasTouchingLava) {
                 playerSpeed = 0.02F;
-            } else if (player.isGliding) {
-                playerSpeed = 0.4;
-                // Horizontal movement affects vertical movement with elytra, hack around this.
-                // This can likely be reduced but whatever, I don't see this as too much of a problem
-                player.uncertaintyHandler.yNegativeUncertainty -= 0.05;
-                player.uncertaintyHandler.yPositiveUncertainty += 0.05;
             }
 
             player.uncertaintyHandler.xNegativeUncertainty -= playerSpeed * 3;
@@ -544,8 +564,7 @@ public class MovementTicker {
 
                     new PredictionEngineElytra().guessBestMovement(0, player);
                 }
-            } else if (player.wasGliding
-                    || player.uncertaintyHandler.lastGlidingChange.hasOccurredSince(4)) {
+            } else if (ElytraUncertainty.shouldUseDualState(player)) {
                 float blockFriction = BlockProperties.getFriction(player, player.mainSupportingBlockData, new Vector3d(player.lastX, player.lastY, player.lastZ));
                 player.friction = player.lastOnGround ? blockFriction * 0.91f : 0.91f;
 

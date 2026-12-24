@@ -104,6 +104,9 @@ public class UncertaintyHandler {
     public final LastInstance lastShulkerBoxNearby;
     public final LastInstance lastPushableNear;
     public final LastInstance lastTouchingWater;
+    public final LastInstance lastExplosionOrKb;
+    public boolean lastDualStateChoseElytra = false;
+    public boolean allowGlideToggleOffsetReduction = false;
     public double lastHorizontalOffset = 0;
     public double lastVerticalOffset = 0;
     public EntityPushSimulator.PushRange pushRange = new EntityPushSimulator.PushRange();
@@ -151,7 +154,8 @@ public class UncertaintyHandler {
     public double rawOffset, offsetX, offsetY, offsetZ, offsetReduction;
     public int offsetReductionMask;
     public static final String[] OFFSET_REDUCTIONS = {
-            "hard entity", "firework in water", "glitchy block", "bouncy block", "vehicle boost"
+            "hard entity", "firework in water", "glitchy block", "bouncy block", "vehicle boost",
+            "glide toggle", "elytra pushable"
     };
 
     public UncertaintyHandler(GrimPlayer player) {
@@ -174,6 +178,7 @@ public class UncertaintyHandler {
         this.lastShulkerBoxNearby = new LastInstance(player);
         this.lastPushableNear = new LastInstance(player);
         this.lastTouchingWater = new LastInstance(player);
+        this.lastExplosionOrKb = new LastInstance(player);
         tick();
 
         this.riptideEntities.add(0);
@@ -344,10 +349,11 @@ public class UncertaintyHandler {
         // Yes, they have caused an insane amount of uncertainty!
         // Even 1 block offset reduction isn't enough... damn it mojang
         boolean isElytraFlight = player.isGliding && player.wasGliding;
+        boolean isElytraContext = isElytraFlight || ElytraUncertainty.usedElytraPhysics(player);
         offsetReductionMask = 0;
 
         if (player.uncertaintyHandler.lastHardCollidingLerpingEntity.hasOccurredSince(3)) {
-            offset -= isElytraFlight ? 0.3 : 1.2;
+            offset -= isElytraContext ? 0.3 : 1.2;
             offsetReductionMask |= 1;
         }
 
@@ -377,6 +383,18 @@ public class UncertaintyHandler {
                 offset -= 0.01;
                 offsetReductionMask |= 1 << 4;
             }
+        }
+
+        double toggleReduction = ElytraUncertainty.glideToggleOffsetReduction(this);
+        if (toggleReduction > 0) {
+            offset -= toggleReduction;
+            offsetReductionMask |= 1 << 5;
+        }
+
+        double elytraPushReduction = ElytraUncertainty.elytraPushableOffsetReduction(this, isElytraFlight);
+        if (elytraPushReduction > 0) {
+            offset -= elytraPushReduction;
+            offsetReductionMask |= 1 << 6;
         }
 
         return Math.max(0, offset);

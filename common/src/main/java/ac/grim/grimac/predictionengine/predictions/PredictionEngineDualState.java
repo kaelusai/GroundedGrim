@@ -1,6 +1,7 @@
 package ac.grim.grimac.predictionengine.predictions;
 
 import ac.grim.grimac.player.GrimPlayer;
+import ac.grim.grimac.predictionengine.ElytraUncertainty;
 import ac.grim.grimac.utils.data.VectorData;
 
 import java.util.ArrayList;
@@ -13,6 +14,9 @@ public class PredictionEngineDualState extends PredictionEngineNormal {
     @Override
     public List<VectorData> applyInputsToVelocityPossibilities(GrimPlayer player, Set<VectorData> possibleVectors, float speed) {
         List<VectorData> normal = super.applyInputsToVelocityPossibilities(player, possibleVectors, speed);
+        if (!ElytraUncertainty.shouldUseDualState(player)) {
+            return normal;
+        }
         List<VectorData> elytra = ELYTRA.applyInputsToVelocityPossibilities(player, possibleVectors, speed);
         List<VectorData> combined = new ArrayList<>(normal.size() + elytra.size());
         combined.addAll(normal);
@@ -23,7 +27,9 @@ public class PredictionEngineDualState extends PredictionEngineNormal {
     @Override
     public void endOfTick(GrimPlayer player, double gravity) {
         VectorData candidate = player.predictedVelocity.lastVector;
-        if (candidate != null && candidate.vectorType == VectorData.VectorType.ElytraTravel) {
+        boolean choseElytra = candidate != null && candidate.vectorType == VectorData.VectorType.ElytraTravel;
+        player.uncertaintyHandler.lastDualStateChoseElytra = choseElytra;
+        if (choseElytra) {
             ELYTRA.endOfTick(player, gravity);
         } else {
             super.endOfTick(player, gravity);

@@ -139,10 +139,11 @@ class PredictionEngineTest {
         ArgumentCaptor<Double> residual = ArgumentCaptor.forClass(Double.class);
         verify(knockback).handlePredictionAnalysis(residual.capture());
         verify(explosion).handlePredictionAnalysis(residual.capture());
-        verify(noSlow).handlePredictionAnalysis(residual.capture());
         for (double offset : residual.getAllValues()) {
             assertEquals(expected, offset, EPSILON);
         }
+        // Synthetic candidate has no loopVectors input, so NoSlow reports zero projection/gain.
+        verify(noSlow).handlePredictionAnalysis(0.0, 0.0);
     }
 
     @ParameterizedTest
