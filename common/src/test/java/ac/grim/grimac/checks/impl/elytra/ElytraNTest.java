@@ -1,25 +1,42 @@
 package ac.grim.grimac.checks.impl.elytra;
 
 import ac.grim.grimac.GrimAPI;
-import ac.grim.grimac.checks.impl.movement.AirStuck;
+import ac.grim.grimac.api.storage.verbose.Verbose;
+import ac.grim.grimac.api.storage.verbose.VerboseBuf;
 import ac.grim.grimac.events.packets.PacketEntityAction;
+import ac.grim.grimac.platform.api.PlatformLoader;
+import ac.grim.grimac.platform.api.player.BlockTranslator;
+import ac.grim.grimac.platform.api.player.PlatformPlayer;
+import ac.grim.grimac.platform.api.world.PlatformChunk;
+import ac.grim.grimac.platform.api.world.PlatformWorld;
 import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.testutil.GrimPlayerFixture;
 import ac.grim.grimac.utils.anticheat.PlayerDataManager;
-import ac.grim.grimac.utils.nmsutil.StuckSpeed;
+import ac.grim.grimac.utils.chunks.Column;
+import ac.grim.grimac.utils.data.SetBackData;
+import ac.grim.grimac.utils.data.TeleportData;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.manager.server.ServerVersion;
+import com.github.retrooper.packetevents.protocol.ConnectionState;
+import com.github.retrooper.packetevents.protocol.attribute.Attributes;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.protocol.player.ClientVersion;
+import com.github.retrooper.packetevents.protocol.player.GameMode;
 import com.github.retrooper.packetevents.protocol.player.InteractionHand;
 import com.github.retrooper.packetevents.protocol.player.User;
 import com.github.retrooper.packetevents.protocol.potion.PotionTypes;
+import com.github.retrooper.packetevents.protocol.teleport.RelativeFlag;
 import com.github.retrooper.packetevents.protocol.world.Location;
+import com.github.retrooper.packetevents.protocol.world.chunk.BaseChunk;
+import com.github.retrooper.packetevents.protocol.world.states.WrappedBlockState;
+import com.github.retrooper.packetevents.protocol.world.states.type.StateTypes;
 import com.github.retrooper.packetevents.util.Vector3d;
+import com.github.retrooper.packetevents.util.Vector3i;
 import com.github.retrooper.packetevents.wrapper.PacketWrapper;
-import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientInteractEntity;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientEntityAction;
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientInteractEntity;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerFlying;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,17 +44,27 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.OptionalInt;
-import java.util.function.BooleanSupplier;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.LongSupplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class ElytraNTest {
+    private static final ClientVersion VERSION = ClientVersion.V_1_21_4;
+    private final Map<Vector3i, WrappedBlockState> blocks = new HashMap<>();
+    private final BaseChunk[] sections = new BaseChunk[24];
     private GrimPlayer player;
     private ElytraN check;
-    private AirStuck airStuck;
-    private Runnable fallDistanceReset;
+    private PlatformPlayer platform;
+    private PlatformWorld serverWorld;
+    private PlatformLoader loader;
+    private PlatformLoader previousLoader;
+    private Runnable pendingTeleport;
+    private long nowMs;
 
     @BeforeAll
     static void initialize() {
@@ -46,30 +73,92 @@ class ElytraNTest {
 
     @BeforeEach
     void setup() throws ReflectiveOperationException {
+        nowMs = 10_000L;
         player = GrimPlayerFixture.player();
         player.x = player.z = 8.5;
         player.y = 40;
-        player.stuckSpeedMultiplier = StuckSpeed.NONE;
+        doAnswer(c -> {
+            ((Runnable) c.getArgument(0)).run();
+            return null;
+        }).when(player).runSafely(any());
+
+        when(player.compensatedWorld.getChunk(0, 0)).thenReturn(new Column(0, 0, sections, new long[sections.length], 0));
+        WrappedBlockState air = WrappedBlockState.getDefaultState(VERSION, StateTypes.AIR);
+        when(player.compensatedWorld.getBlock(anyInt(), anyInt(), anyInt())).thenAnswer(call ->
+                blocks.getOrDefault(new Vector3i(call.getArgument(0), call.getArgument(1), call.getArgument(2)), air));
+
+        platform = mock(PlatformPlayer.class);
+        serverWorld = mock(PlatformWorld.class);
+        PlatformChunk serverChunk = mock(PlatformChunk.class);
+        when(platform.isOnline()).thenReturn(true);
+        when(platform.getGameMode()).thenReturn(GameMode.SURVIVAL);
+        when(platform.getWorld()).thenReturn(serverWorld);
+        when(platform.getPosition()).thenAnswer(call -> new Vector3d(player.x, player.y, player.z));
+        when(platform.getBlockTranslator()).thenReturn(BlockTranslator.IDENTITY);
+        when(platform.teleportAsync(any())).thenReturn(CompletableFuture.completedFuture(true));
+        when(serverWorld.isOwnedByCurrentRegion(anyInt(), anyInt())).thenReturn(true);
+        when(serverWorld.isChunkLoaded(anyInt(), anyInt())).thenReturn(true);
+        when(serverWorld.getChunkAt(0, 0)).thenReturn(serverChunk);
+        when(serverChunk.getBlockID(anyInt(), anyInt(), anyInt())).thenAnswer(call ->
+                blocks.getOrDefault(new Vector3i(call.getArgument(0), call.getArgument(1), call.getArgument(2)), air).getGlobalId());
+        when(serverWorld.getBlockAt(anyInt(), anyInt(), anyInt())).thenAnswer(call ->
+                blocks.getOrDefault(new Vector3i(call.getArgument(0), call.getArgument(1), call.getArgument(2)), air));
+        GrimPlayerFixture.set(player, "platformPlayer", platform);
+
+        previousLoader = GrimAPI.INSTANCE.getLoader();
+        loader = mock(PlatformLoader.class, RETURNS_DEEP_STUBS);
+        when(loader.getPlatformServer().getTPS()).thenReturn(20.0);
+        GrimPlayerFixture.set(GrimAPI.INSTANCE, "loader", loader);
+        var scheduler = loader.getScheduler().getEntityScheduler();
+        doAnswer(call -> {
+            pendingTeleport = call.getArgument(2);
+            return null;
+        }).when(scheduler).execute(any(), any(), any(), isNull(), eq(0L));
+
         check = mock(ElytraN.class, CALLS_REAL_METHODS);
         GrimPlayerFixture.set(check, "player", player);
-        GrimPlayerFixture.set(check, "lastMovementTime", System.currentTimeMillis() - 2000);
+        GrimPlayerFixture.set(check, "verbose", new VerboseBuf());
+        GrimPlayerFixture.set(check, "configEnabled", true);
+        GrimPlayerFixture.set(check, "isEnabled", true);
+        GrimPlayerFixture.set(check, "clock", (LongSupplier) () -> nowMs);
+        GrimPlayerFixture.set(check, "lastMovementTime", nowMs - 2000L);
         GrimPlayerFixture.set(check, "anchor", new Vector3d(player.x, player.y, player.z));
-        doReturn(true).when(check).flagAndAlert(anyString());
+        GrimPlayerFixture.set(check, "activationAnchor", new Vector3d(player.x, player.y, player.z));
+        doReturn(true).when(check).flag(any(Verbose.Writer.class));
         doReturn(true).when(check).shouldModifyPackets();
         doReturn(true).when(check).shouldSetback();
-        airStuck = mock(AirStuck.class);
-        when(player.checkManager.get(AirStuck.class)).thenReturn(airStuck);
-        doAnswer(call -> {
-            fallDistanceReset = call.getArgument(2);
-            return null;
-        }).when(airStuck).correctElytraStall(anyLong(), any(), any());
+    }
+
+    @AfterEach
+    void restoreLoader() throws ReflectiveOperationException {
+        GrimPlayerFixture.set(GrimAPI.INSTANCE, "loader", previousLoader);
+    }
+
+    private void block(int x, int y, int z, String state) {
+        var type = state.indexOf('[') >= 0 ? null : StateTypes.getByName(state);
+        WrappedBlockState parsed = type != null
+                ? WrappedBlockState.getDefaultState(VERSION, type)
+                : WrappedBlockState.getByString(VERSION, "minecraft:" + state);
+        assertNotNull(parsed, state);
+        assertNotEquals(StateTypes.AIR, parsed.getType(), state);
+        blocks.put(new Vector3i(x, y, z), parsed);
+        int sectionIndex = (y + 64) >> 4;
+        if (sections[sectionIndex] == null) {
+            BaseChunk section = mock(BaseChunk.class);
+            sections[sectionIndex] = section;
+            int baseY = (sectionIndex << 4) - 64;
+            WrappedBlockState air = WrappedBlockState.getDefaultState(VERSION, StateTypes.AIR);
+            when(section.get(eq(VERSION), anyInt(), anyInt(), anyInt(), eq(false))).thenAnswer(call ->
+                    blocks.getOrDefault(new Vector3i(call.getArgument(1), baseY + (int) call.getArgument(2), call.getArgument(3)), air));
+        }
     }
 
     private PacketReceiveEvent event(PacketType.Play.Client type) {
         PacketReceiveEvent event = mock(PacketReceiveEvent.class);
+        when(event.getConnectionState()).thenReturn(ConnectionState.PLAY);
         when(event.getPacketType()).thenReturn(type);
         User user = mock(User.class);
-        when(user.getClientVersion()).thenReturn(ClientVersion.V_1_21_4);
+        when(user.getClientVersion()).thenReturn(VERSION);
         when(event.getUser()).thenReturn(user);
         when(event.getServerVersion()).thenReturn(ServerVersion.V_1_21_4);
         return event;
@@ -82,16 +171,16 @@ class ElytraNTest {
     }
 
     private PacketReceiveEvent move(double x, double y, double z) {
+        return move(x, y, z, false);
+    }
+
+    private PacketReceiveEvent move(double x, double y, double z, boolean onGround) {
         return event(PacketType.Play.Client.PLAYER_POSITION,
-                new WrapperPlayClientPlayerFlying(true, false, false, new Location(x, y, z, 0, 0)));
+                new WrapperPlayClientPlayerFlying(true, false, onGround, new Location(x, y, z, 0, 0)));
     }
 
     private boolean activate(PacketReceiveEvent event) {
-        try {
-            GrimPlayerFixture.set(check, "lastActivationTime", System.currentTimeMillis() - 100);
-        } catch (ReflectiveOperationException e) {
-            throw new AssertionError(e);
-        }
+        nowMs += 100;
         return check.onStartGliding(event);
     }
 
@@ -110,7 +199,7 @@ class ElytraNTest {
             if (i == 2) verify(activation).setCancelled(true);
             check.onPacketReceive(event(PacketType.Play.Client.PLAYER_DIGGING));
         }
-        assertNotNull(fallDistanceReset);
+        assertNotNull(pendingTeleport);
         PacketReceiveEvent attack = event(PacketType.Play.Client.ATTACK);
         check.onPacketReceive(attack);
         verify(attack).setCancelled(true);
@@ -118,12 +207,29 @@ class ElytraNTest {
     }
 
     @Test
-    void repeatedIdenticalPositionsAndSmallJitterDoNotResetDetection() {
+    void singleActivationGlidingStallCaughtEvenWhenAirStuckIsAbsent() {
+        player.isGliding = true;
+        assertFalse(check.onStartGliding(event(PacketType.Play.Client.ENTITY_ACTION)));
+        for (int i = 0; i < 8; i++) {
+            nowMs += 350;
+            check.onPacketReceive(event(PacketType.Play.Client.PONG));
+        }
+        verify(check, times(1)).flag(any(Verbose.Writer.class));
+        verify(player).resyncGlidingState();
+        assertNotNull(pendingTeleport);
+        PacketReceiveEvent attack = event(PacketType.Play.Client.ATTACK);
+        check.onPacketReceive(attack);
+        verify(attack).setCancelled(true);
+    }
+
+    @Test
+    void smallMovementBelowQuarterBlockDoesNotResetReactivationCounter() {
         for (int i = 0; i < 3; i++) {
-            check.onPacketReceive(move(player.x + i * 0.001, player.y, player.z));
+            check.onPacketReceive(move(player.x + i * 0.05, player.y, player.z));
+            nowMs += 1100;
             activate(event(PacketType.Play.Client.ENTITY_ACTION));
         }
-        assertNotNull(fallDistanceReset);
+        assertNotNull(pendingTeleport);
     }
 
     @Test
@@ -135,84 +241,100 @@ class ElytraNTest {
         PacketReceiveEvent attack = event(PacketType.Play.Client.ATTACK);
         check.onPacketReceive(attack);
         verify(attack, never()).setCancelled(true);
-        verify(check, never()).flagAndAlert(anyString());
-    }
-
-    @Test
-    void singleStationaryActivationIsNotEnough() {
-        assertFalse(check.onStartGliding(event(PacketType.Play.Client.ENTITY_ACTION)));
-        PacketReceiveEvent attack = event(PacketType.Play.Client.ATTACK);
-        check.onPacketReceive(attack);
-        verify(attack, never()).setCancelled(true);
+        verify(check, never()).flag(any(Verbose.Writer.class));
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"flight", "vehicle", "water", "lava", "climbing", "gravity", "slowFalling", "levitation", "ground", "teleport", "web"})
+    @ValueSource(strings = {"flight", "vehicle", "water", "lava", "climbing", "gravity",
+            "levitation", "ground", "teleport", "web", "powderSnow"})
     void respectsLegitimateStasisAndPendingTeleports(String exemption) {
         switch (exemption) {
             case "flight" -> player.isFlying = true;
             case "vehicle" -> when(player.inVehicle()).thenReturn(true);
-            case "water" -> player.wasTouchingWater = true;
-            case "lava" -> player.wasTouchingLava = true;
-            case "climbing" -> player.isClimbing = true;
+            case "water" -> {
+                block(8, 40, 8, "water");
+                player.wasTouchingWater = true;
+            }
+            case "lava" -> {
+                block(8, 40, 8, "lava");
+                player.wasTouchingLava = true;
+            }
+            case "climbing" -> {
+                block(8, 40, 8, "ladder");
+                player.isClimbing = true;
+            }
             case "gravity" -> player.hasGravity = false;
-            case "web" -> player.stuckSpeedMultiplier = StuckSpeed.COBWEB;
-            case "slowFalling" -> when(player.compensatedEntities.getPotionLevelForPlayer(PotionTypes.SLOW_FALLING)).thenReturn(OptionalInt.of(0));
+            case "web" -> block(8, 40, 8, "cobweb");
+            case "powderSnow" -> block(8, 40, 8, "powder_snow");
             case "levitation" -> when(player.compensatedEntities.getPotionLevelForPlayer(PotionTypes.LEVITATION)).thenReturn(OptionalInt.of(0));
             case "ground" -> {
                 player.onGround = true;
-                when(airStuck.hasGroundSupport()).thenReturn(true);
+                block(8, 39, 8, "stone");
             }
             case "teleport" -> when(player.getSetbackTeleportUtil().shouldBlockMovement()).thenReturn(true);
             default -> throw new AssertionError(exemption);
         }
         stall();
-        verify(check, never()).flagAndAlert(anyString());
-        assertNull(fallDistanceReset);
+        verify(check, never()).flag(any(Verbose.Writer.class));
+        assertNull(pendingTeleport);
     }
 
     @Test
-    void samePositionResyncDoesNotHideRepeatedActivations() {
-        for (int i = 0; i < 3; i++) {
-            player.packetStateData.lastPacketWasTeleport = true;
-            check.onPacketReceive(move(player.x, player.y, player.z));
-            activate(event(PacketType.Play.Client.ENTITY_ACTION));
-        }
-        assertNotNull(fallDistanceReset);
-    }
-
-    @Test
-    void movementAndUnrelatedResyncDoNotReleaseBankedMaceDamage() {
+    void releasesHitsAfterSafeWaterLandingTeleportAndMc263Confirm() {
+        block(8, 35, 8, "water");
         stall();
-        check.onPacketReceive(move(player.x + 1, player.y - 1, player.z));
-        player.packetStateData.lastPacketWasTeleport = true;
-        check.onPacketReceive(move(player.x, player.y, player.z));
-        PacketReceiveEvent attack = event(PacketType.Play.Client.ATTACK);
-        check.onPacketReceive(attack);
-        verify(attack).setCancelled(true);
-    }
+        assertNotNull(pendingTeleport);
+        pendingTeleport.run();
+        verify(platform).resetFallDistance();
 
-    @Test
-    void releasesHitsOnlyAfterFallDistanceResetAndTeleportAcknowledgement() {
-        stall();
-        fallDistanceReset.run();
-        PacketReceiveEvent beforeAcknowledgement = event(PacketType.Play.Client.ATTACK);
-        check.onPacketReceive(beforeAcknowledgement);
-        verify(beforeAcknowledgement).setCancelled(true);
+        PacketReceiveEvent beforeConfirm = event(PacketType.Play.Client.ATTACK);
+        check.onPacketReceive(beforeConfirm);
+        verify(beforeConfirm).setCancelled(true);
+
         player.packetStateData.lastPacketWasTeleport = true;
-        check.onPacketReceive(move(player.x, player.y, player.z));
+        check.onPacketReceive(event(PacketType.Play.Client.TELEPORT_CONFIRM));
+        player.packetStateData.lastPacketWasTeleport = false;
+
         PacketReceiveEvent attack = event(PacketType.Play.Client.ATTACK);
         check.onPacketReceive(attack);
         verify(attack, never()).setCancelled(true);
     }
 
+    @Test
+    void cancelledTeleportAndHighPriorFallDoNotGiveFreeNoFallOrReleaseHitLock() {
+        when(platform.teleportAsync(any())).thenReturn(CompletableFuture.completedFuture(false));
+        stall();
+        assertNotNull(pendingTeleport);
+        pendingTeleport.run();
+        verify(platform, never()).resetFallDistance();
+
+        player.packetStateData.lastPacketWasTeleport = true;
+        check.onPacketReceive(move(player.x, player.y, player.z));
+        player.packetStateData.lastPacketWasTeleport = false;
+        PacketReceiveEvent attack1 = event(PacketType.Play.Client.ATTACK);
+        check.onPacketReceive(attack1);
+        verify(attack1).setCancelled(true);
+
+        when(platform.teleportAsync(any())).thenReturn(CompletableFuture.completedFuture(true));
+        when(platform.getFallDistance()).thenReturn(12.0f);
+        nowMs += 1500;
+        pendingTeleport = null;
+        check.onPacketReceive(event(PacketType.Play.Client.PONG));
+        assertNotNull(pendingTeleport);
+        pendingTeleport.run();
+        verify(platform, never()).resetFallDistance();
+        ArgumentCaptor<Float> fallCaptor = ArgumentCaptor.forClass(Float.class);
+        verify(platform).setFallDistance(fallCaptor.capture());
+        assertTrue(fallCaptor.getValue() > 12.0f);
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    void requiresRealGroundSupportToReleaseHits(boolean supported) {
+    void requiresRealGroundSupportAndZeroFallToReleaseHits(boolean supported) {
         stall();
         player.onGround = player.lastOnGround = true;
-        when(airStuck.hasGroundSupport()).thenReturn(supported);
-        check.onPacketReceive(move(player.x, player.y, player.z));
+        if (supported) block(8, 39, 8, "stone");
+        check.onPacketReceive(move(player.x, player.y, player.z, true));
         PacketReceiveEvent attack = event(PacketType.Play.Client.ATTACK);
         check.onPacketReceive(attack);
         verify(attack, times(supported ? 0 : 1)).setCancelled(true);
@@ -223,12 +345,11 @@ class ElytraNTest {
         stall();
         player.onGround = player.lastOnGround = true;
         player.fallDistance = 100;
-        when(airStuck.hasGroundSupport()).thenReturn(true);
-        check.onPacketReceive(move(player.x, player.y, player.z));
+        block(8, 39, 8, "stone");
+        check.onPacketReceive(move(player.x, player.y, player.z, true));
         PacketReceiveEvent attack = event(PacketType.Play.Client.ATTACK);
         check.onPacketReceive(attack);
         verify(attack).setCancelled(true);
-        assertTrue(activate(event(PacketType.Play.Client.ENTITY_ACTION)));
     }
 
     @ParameterizedTest
@@ -242,80 +363,20 @@ class ElytraNTest {
         verify(event, times(action.equals("ATTACK") ? 1 : 0)).setCancelled(true);
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"flag", "modify", "setback"})
-    void honorsFlagPacketModificationAndSetbackGates(String gate) {
-        switch (gate) {
-            case "flag" -> doReturn(false).when(check).flagAndAlert(anyString());
-            case "modify" -> doReturn(false).when(check).shouldModifyPackets();
-            case "setback" -> doReturn(false).when(check).shouldSetback();
-            default -> throw new AssertionError(gate);
-        }
-        stall();
-        PacketReceiveEvent attack = event(PacketType.Play.Client.ATTACK);
-        check.onPacketReceive(attack);
-        verify(attack, times(gate.equals("setback") ? 1 : 0)).setCancelled(true);
-        verify(airStuck, never()).correctElytraStall(anyLong(), any(), any());
-    }
-
     @Test
-    void delayedPacketBurstIsNotCountedAsSustainedReactivation() {
-        for (int i = 0; i < 3; i++) assertFalse(check.onStartGliding(event(PacketType.Play.Client.ENTITY_ACTION)));
-        verify(check, never()).flagAndAlert(anyString());
-    }
+    void unackedSetbackAfterPostTeleportTxNotExemptAndRespawnCancelsTicket() {
+        Vector3d sbPos = new Vector3d(8.5, 40.0, 8.5);
+        SetBackData sb = new SetBackData(
+                new TeleportData(sbPos, 0, 0, null, RelativeFlag.YAW.or(RelativeFlag.PITCH), 5, 1),
+                0, 0, null, false, false);
+        when(player.getSetbackTeleportUtil().getRequiredSetBack()).thenReturn(sb);
+        player.lastTransactionReceived.set(10);
 
-    @Test
-    void passivePacketsDoNotAddViolationsOrSpamCorrections() {
         stall();
-        for (int i = 0; i < 50; i++) check.onPacketReceive(event(PacketType.Play.Client.PONG));
-        verify(check, times(1)).flagAndAlert(anyString());
-        verify(airStuck, times(1)).correctElytraStall(anyLong(), any(), any());
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"flight", "vehicle", "water", "lava", "climbing", "gravity", "zeroGravity",
-            "bed", "slowFalling", "levitation", "web"})
-    void newExemptionStopsQueuedCorrectionAndReleasesHitLock(String exemption) {
-        stall();
-        ArgumentCaptor<BooleanSupplier> gate = ArgumentCaptor.forClass(BooleanSupplier.class);
-        verify(airStuck).correctElytraStall(anyLong(), gate.capture(), any());
-        assertTrue(gate.getValue().getAsBoolean());
-        switch (exemption) {
-            case "flight" -> player.isFlying = true;
-            case "vehicle" -> when(player.inVehicle()).thenReturn(true);
-            case "water" -> player.wasTouchingWater = true;
-            case "lava" -> player.wasTouchingLava = true;
-            case "climbing" -> player.isClimbing = true;
-            case "gravity" -> player.hasGravity = false;
-            case "zeroGravity" -> player.gravity = 0;
-            case "bed" -> player.isInBed = true;
-            case "web" -> player.stuckSpeedMultiplier = StuckSpeed.COBWEB;
-            case "slowFalling" -> when(player.compensatedEntities.getPotionLevelForPlayer(PotionTypes.SLOW_FALLING)).thenReturn(OptionalInt.of(0));
-            case "levitation" -> when(player.compensatedEntities.getPotionLevelForPlayer(PotionTypes.LEVITATION)).thenReturn(OptionalInt.of(0));
-            default -> throw new AssertionError(exemption);
-        }
-        assertFalse(gate.getValue().getAsBoolean());
-        PacketReceiveEvent attack = event(PacketType.Play.Client.ATTACK);
-        check.onPacketReceive(attack);
-        verify(attack, never()).setCancelled(true);
-        assertFalse(activate(event(PacketType.Play.Client.ENTITY_ACTION)));
-        verify(check, times(1)).flagAndAlert(anyString());
-        verify(airStuck, times(1)).correctElytraStall(anyLong(), any(), any());
-    }
-
-    @Test
-    void oldCorrectionCannotResumeAfterGrantedFlightEnds() {
-        stall();
-        ArgumentCaptor<BooleanSupplier> gate = ArgumentCaptor.forClass(BooleanSupplier.class);
-        verify(airStuck).correctElytraStall(anyLong(), gate.capture(), any());
-        player.isFlying = true;
-        check.onPacketReceive(event(PacketType.Play.Client.PONG));
-        player.isFlying = false;
-        assertFalse(gate.getValue().getAsBoolean());
-        assertFalse(activate(event(PacketType.Play.Client.ENTITY_ACTION)));
-        PacketReceiveEvent attack = event(PacketType.Play.Client.ATTACK);
-        check.onPacketReceive(attack);
-        verify(attack, never()).setCancelled(true);
+        assertNotNull(pendingTeleport);
+        check.onRespawnRegionThread();
+        pendingTeleport.run();
+        verify(platform, never()).teleportAsync(any());
     }
 
     @Test
@@ -333,7 +394,6 @@ class ElytraNTest {
             verify(action).setCancelled(true);
             assertFalse(player.isGliding);
             verify(player, never()).canGlide();
-            verify(player.getSetbackTeleportUtil(), never()).executeNonSimulatingForceResync();
         } finally {
             GrimPlayerFixture.set(GrimAPI.INSTANCE, "playerDataManager", original);
         }
@@ -344,8 +404,6 @@ class ElytraNTest {
     void permissionChangesAlsoDisableExistingHitLock(String gate) throws ReflectiveOperationException {
         stall();
         doCallRealMethod().when(check).shouldModifyPackets();
-        GrimPlayerFixture.set(check, "configEnabled", true);
-        GrimPlayerFixture.set(check, "isEnabled", true);
         assertTrue(check.shouldModifyPackets());
         switch (gate) {
             case "playerModify" -> player.noModifyPacketPermission = true;
@@ -360,5 +418,23 @@ class ElytraNTest {
         PacketReceiveEvent attack = event(PacketType.Play.Client.ATTACK);
         check.onPacketReceive(attack);
         verify(attack, never()).setCancelled(true);
+    }
+
+    @Test
+    void zeroGravityAttributeExemptsAndLowTpsGatesGlidingStall() {
+        player.isGliding = true;
+        when(loader.getPlatformServer().getTPS()).thenReturn(15.0);
+        for (int i = 0; i < 4; i++) {
+            nowMs += 300;
+            check.onPacketReceive(event(PacketType.Play.Client.PONG));
+        }
+        verify(check, never()).flag(any(Verbose.Writer.class));
+
+        when(loader.getPlatformServer().getTPS()).thenReturn(20.0);
+        player.gravity = 0.0;
+        when(player.compensatedEntities.self.getAttributeValue(Attributes.GRAVITY)).thenReturn(0.0);
+        nowMs += 500;
+        check.onPacketReceive(event(PacketType.Play.Client.PONG));
+        verify(check, never()).flag(any(Verbose.Writer.class));
     }
 }

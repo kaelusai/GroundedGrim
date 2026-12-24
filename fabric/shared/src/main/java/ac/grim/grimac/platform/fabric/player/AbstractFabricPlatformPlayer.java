@@ -100,7 +100,17 @@ public abstract class AbstractFabricPlatformPlayer<T> extends AbstractFabricGrim
 
     @Override
     public void resetFallDistance() {
-        handle().clearFallDistance();
+        setFallDistance(0.0f);
+    }
+
+    @Override
+    public float getFallDistance() {
+        return handle().readFallDistance();
+    }
+
+    @Override
+    public void setFallDistance(float fallDistance) {
+        handle().writeFallDistance(fallDistance);
     }
 
     @Override

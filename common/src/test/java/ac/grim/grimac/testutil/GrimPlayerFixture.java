@@ -9,6 +9,7 @@ import ac.grim.grimac.predictionengine.predictions.input.impl.ModernInputTransfo
 import ac.grim.grimac.utils.data.PacketStateData;
 import ac.grim.grimac.utils.data.packetentity.PacketEntitySelf;
 import ac.grim.grimac.utils.enums.Pose;
+import ac.grim.grimac.utils.latency.CompensatedCameraEntity;
 import ac.grim.grimac.utils.latency.CompensatedEntities;
 import ac.grim.grimac.utils.latency.CompensatedWorld;
 import com.github.retrooper.packetevents.PacketEvents;
@@ -17,6 +18,8 @@ import com.github.retrooper.packetevents.manager.server.ServerVersion;
 import com.github.retrooper.packetevents.protocol.attribute.Attributes;
 import com.github.retrooper.packetevents.protocol.player.ClientVersion;
 import com.github.retrooper.packetevents.protocol.player.GameMode;
+import com.github.retrooper.packetevents.protocol.world.states.WrappedBlockState;
+import com.github.retrooper.packetevents.protocol.world.states.type.StateTypes;
 import com.github.retrooper.packetevents.settings.PacketEventsSettings;
 import io.github.retrooper.packetevents.impl.netty.NettyManagerImpl;
 
@@ -46,6 +49,7 @@ public final class GrimPlayerFixture {
         }
         when(api.getServerManager().getVersion()).thenReturn(ServerVersion.V_1_21_4);
         Attributes.SCALE.getName();
+        Attributes.GRAVITY.getName();
     }
 
     public static GrimPlayer player() throws ReflectiveOperationException {
@@ -57,17 +61,24 @@ public final class GrimPlayerFixture {
         player.hasGravity = true;
         player.gravity = .08;
         set(player, "joinTime", 0L);
+        set(player, "lastAnyPacketNanos", System.nanoTime());
         set(player, "lastTransactionSent", new AtomicInteger(10));
         set(player, "lastTransactionReceived", new AtomicInteger(10));
         set(player, "packetStateData", new PacketStateData());
+        CompensatedCameraEntity camera = mock(CompensatedCameraEntity.class);
+        when(camera.isSelf()).thenReturn(true);
+        set(player, "cameraEntity", camera);
         CompensatedEntities entities = mock(CompensatedEntities.class);
         entities.self = mock(PacketEntitySelf.class);
         when(entities.self.getAttributeValue(Attributes.SCALE)).thenReturn(1.0);
+        when(entities.self.getAttributeValue(Attributes.GRAVITY)).thenReturn(0.08);
         when(entities.getPotionLevelForPlayer(any())).thenReturn(OptionalInt.empty());
         set(player, "compensatedEntities", entities);
         CompensatedWorld world = mock(CompensatedWorld.class);
         when(world.getMinHeight()).thenReturn(-64);
         when(world.getMaxHeight()).thenReturn(320);
+        WrappedBlockState defaultAir = WrappedBlockState.getDefaultState(ClientVersion.V_1_21_4, StateTypes.AIR);
+        when(world.getBlock(anyInt(), anyInt(), anyInt())).thenReturn(defaultAir);
         set(world, "openShulkerBoxes", new HashSet<>());
         set(player, "compensatedWorld", world);
         SetbackTeleportUtil teleports = mock(SetbackTeleportUtil.class);

@@ -49,4 +49,8 @@ public interface FabricServerPlayerHandle {
     int inventorySlotCount();
 
     void clearFallDistance();
+
+    float readFallDistance();
+
+    void writeFallDistance(float fallDistance);
 }

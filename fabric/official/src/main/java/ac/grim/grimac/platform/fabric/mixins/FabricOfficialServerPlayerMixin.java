@@ -88,6 +88,14 @@ abstract class FabricOfficialServerPlayerMixin extends Player {
         this.fallDistance = 0;
     }
 
+    public float grim$readFallDistance() {
+        return (float) this.fallDistance;
+    }
+
+    public void grim$writeFallDistance(float fallDistance) {
+        this.fallDistance = fallDistance;
+    }
+
     // NOTE: isUsingItem()/stopUsingItem() are intentionally NOT bodied here. On the mojmap
     // runtime the vanilla ServerPlayer methods of the same name satisfy the injected interface
     // directly; a grim$ body would graft a same-named method and self-recurse (StackOverflow).

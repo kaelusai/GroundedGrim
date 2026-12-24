@@ -323,6 +323,14 @@ Punishments:
       - "1:1 [log]"
       - "3:0 [webhook]"
       - "10:0 kick %player% [GroundedGrim] Elytra violation (%check_name%)"
+  ElytraNAlert:
+    remove-violations-after: 300
+    checks:
+      - "ElytraN"
+    commands:
+      - "1:1 [alert]"
+      - "1:1 [log]"
+      - "3:0 [webhook]"
   ElytraOAlert:
     remove-violations-after: 300
     checks:
@@ -358,6 +366,7 @@ Punishments:
       - "!ElytraJ"
       - "!ElytraL"
       - "!ElytraM"
+      - "!ElytraN"
       - "!ElytraO"
       - "!ElytraP"
     commands:

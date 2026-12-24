@@ -111,6 +111,7 @@ public class PlayerDataManager {
     public void onDisconnect(User user) {
         GrimPlayer grimPlayer = remove(user);
         if (grimPlayer != null) {
+            grimPlayer.packetStateData.resetItemUseState();
             PacketLogger packetLogger = grimPlayer.checkManager.get(PacketLogger.class);
             if (packetLogger != null) packetLogger.stop();
             Channels.QUIT.fire(grimPlayer);
