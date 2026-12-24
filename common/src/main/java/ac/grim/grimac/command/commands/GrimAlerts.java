@@ -37,8 +37,12 @@ public class GrimAlerts implements BuildableCommand {
             AlertManagerImpl am = GrimAPI.INSTANCE.getAlertManager();
             boolean newState = !am.hasAlertsEnabled(player);
             am.setAlertsEnabled(player, newState, false);
-            GrimAPI.INSTANCE.getDataStoreLifecycle().playerToggleStore()
-                    .applyUserToggle(player.getUniqueId(), PlayerToggleStore.KEY_ALERTS, newState);
+            PlayerToggleStore toggles = GrimAPI.INSTANCE.getDataStoreLifecycle().playerToggleStore();
+            toggles.applyUserToggle(player.getUniqueId(), PlayerToggleStore.KEY_ALERTS, newState);
+            // setAlertsEnabled(false) cascades to setVerboseEnabled(false) in AlertManager,
+            // mirror that into the toggle store too, otherwise the persisted verbose row
+            // stays true and turns alerts back on at the next reconnect.
+            if (!newState) toggles.applyUserToggle(player.getUniqueId(), PlayerToggleStore.KEY_VERBOSE, false);
 
             if (newState) {
                 am.setPlayerFilter(player, targetFilter);

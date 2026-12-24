@@ -7,15 +7,9 @@ import ac.grim.grimac.utils.math.GrimMath;
 import ac.grim.grimac.utils.math.Vector3dm;
 
 import java.util.HashSet;
-import java.util.List;
 import java.util.Set;
 
 public class PredictionEngineLava extends PredictionEngine {
-    @Override
-    public List<VectorData> applyInputsToVelocityPossibilities(GrimPlayer player, Set<VectorData> possibleVectors, float speed) {
-        return super.applyInputsToVelocityPossibilities(player, PredictionEngineElytra.withFireworkBoosts(player, possibleVectors), speed);
-    }
-
     @Override
     public void addJumpsToPossibilities(GrimPlayer player, Set<VectorData> existingVelocities) {
         for (VectorData vector : new HashSet<>(existingVelocities)) {
@@ -26,7 +20,7 @@ public class PredictionEngineLava extends PredictionEngine {
                 existingVelocities.add(new VectorData(vector.vector.clone().add(0, 0.04f, 0), vector, VectorData.VectorType.Jump));
             }
 
-            if (player.getFluidHeight(FluidTag.LAVA) <= 0.4D && player.lastOnGround && !player.onGround) {
+            if (player.getFluidJumpHeight(FluidTag.LAVA) <= 0.4D && player.lastOnGround && !player.onGround) {
                 Vector3dm withJump = vector.vector.clone();
                 super.doJump(player, withJump);
                 existingVelocities.add(new VectorData(withJump, vector, VectorData.VectorType.Jump));

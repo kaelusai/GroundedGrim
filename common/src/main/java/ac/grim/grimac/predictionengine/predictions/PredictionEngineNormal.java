@@ -22,16 +22,6 @@ import java.util.Set;
 
 public class PredictionEngineNormal extends PredictionEngine {
 
-    @Override
-    public List<VectorData> applyInputsToVelocityPossibilities(GrimPlayer player, Set<VectorData> possibleVectors, float speed) {
-        boolean climbingStopsGlide = player.isGliding && player.isClimbing && player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_21_5);
-        if (climbingStopsGlide || (player.wasGliding && !player.isGliding)) {
-            // A rocket can change delta movement before the client switches to normal travel.
-            possibleVectors = PredictionEngineElytra.withFireworkBoosts(player, possibleVectors);
-        }
-        return super.applyInputsToVelocityPossibilities(player, possibleVectors, speed);
-    }
-
     public static void staticVectorEndOfTick(GrimPlayer player, Vector3dm vector) {
         staticVectorEndOfTick(player, vector, vector.getY());
     }
@@ -74,7 +64,9 @@ public class PredictionEngineNormal extends PredictionEngine {
                 // And 0.03 didn't affect onGround status
                 // The player cannot jump
                 final OptionalInt jumpBoost = player.compensatedEntities.getPotionLevelForPlayer(PotionTypes.JUMP_BOOST);
-                if (((jumpBoost.isEmpty() || jumpBoost.getAsInt() >= 0) && player.onGround) || !player.lastOnGround)
+                // player can jump and fall down within 0.03 (jumping in cobweb <=1.18.1) and we will never see that the player even moved
+                boolean leftGroundWithoutPosition = player.uncertaintyHandler.onGroundUncertain && !player.clientClaimsLastOnGround;
+                if (((jumpBoost.isEmpty() || jumpBoost.getAsInt() >= 0) && player.onGround) || (!player.lastOnGround && !leftGroundWithoutPosition))
                     return;
 
                 JumpPower.jumpFromGround(player, jump);
@@ -110,13 +102,17 @@ public class PredictionEngineNormal extends PredictionEngine {
                 || !Collisions.isEmpty(player, player.boundingBox.copy().expand(
                 player.clientVelocity.getX(), 0, player.clientVelocity.getZ()).expand(0.5, -SimpleCollisionBox.COLLISION_EPSILON, 0.5))) || walkingOnPowderSnow) {
             Vector3dm ladderVelocity = player.clientVelocity.clone().setY(0.2);
-            staticVectorEndOfTick(player, ladderVelocity, player.clientVelocity.getY());
+            staticVectorEndOfTick(player, ladderVelocity, slowFallingY(player, player.clientVelocity.getY()));
             player.lastWasClimbing = ladderVelocity.getY();
         }
 
         for (VectorData vector : player.getPossibleVelocitiesMinusKnockback()) {
-            staticVectorEndOfTick(player, vector.vector);
+            staticVectorEndOfTick(player, vector.vector, slowFallingY(player, vector.vector.getY()));
         }
+    }
+
+    private double slowFallingY(GrimPlayer player, double afterMoveY) {
+        return player.getClientVersion().isOlderThan(ClientVersion.V_1_21_2) && !Double.isNaN(player.preMoveY) ? player.preMoveY : afterMoveY;
     }
 
     @Override

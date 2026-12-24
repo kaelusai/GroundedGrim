@@ -409,7 +409,7 @@ public final class Collisions {
 
             double maxStepDown = overrideVersion || player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_11) ? -player.getMaxUpStep() : -1 + COLLISION_EPSILON;
 
-            while (x != 0.0 && isEmpty(player, player.boundingBox.copy().offset(x, maxStepDown, 0.0))) {
+            while (x != 0.0 && canFallAtLeast(player, x, 0.0, -maxStepDown)) {
                 if (x < 0.05D && x >= -0.05D) {
                     x = 0.0D;
                 } else if (x > 0.0D) {
@@ -418,7 +418,7 @@ public final class Collisions {
                     x += 0.05D;
                 }
             }
-            while (z != 0.0 && isEmpty(player, player.boundingBox.copy().offset(0.0, maxStepDown, z))) {
+            while (z != 0.0 && canFallAtLeast(player, 0.0, z, -maxStepDown)) {
                 if (z < 0.05D && z >= -0.05D) {
                     z = 0.0D;
                 } else if (z > 0.0D) {
@@ -427,7 +427,7 @@ public final class Collisions {
                     z += 0.05D;
                 }
             }
-            while (x != 0.0 && z != 0.0 && isEmpty(player, player.boundingBox.copy().offset(x, maxStepDown, z))) {
+            while (x != 0.0 && z != 0.0 && canFallAtLeast(player, x, z, -maxStepDown)) {
                 if (x < 0.05D && x >= -0.05D) {
                     x = 0.0D;
                 } else if (x > 0.0D) {
@@ -453,7 +453,23 @@ public final class Collisions {
     public static boolean isAboveGround(GrimPlayer player) {
         // https://bugs.mojang.com/browse/MC-2404
         return player.lastOnGround || (player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_16_2) && (player.fallDistance < player.getMaxUpStep() &&
-                !isEmpty(player, player.boundingBox.copy().offset(0.0, player.fallDistance - player.getMaxUpStep(), 0.0))));
+                !canFallAtLeast(player, 0.0, 0.0, player.getMaxUpStep() - player.fallDistance)));
+    }
+
+    // Whether a sneaking player has nothing to stand on within this height, this far from where it is
+    private static boolean canFallAtLeast(GrimPlayer player, double x, double z, double height) {
+        if (player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_20_5)) {
+            // 1.20.5+ only looks at the space under the feet (Player#canFallAtLeast), so a wall next to the
+            // player is not ground. In from the sides and the top because isEmpty counts touching as colliding
+            // (1.21.5+ moves the sides in by the same 1.0E-7 itself)
+            SimpleCollisionBox box = player.boundingBox;
+            double below = player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_21_5) ? COLLISION_EPSILON : (double) 1.0E-5F;
+            return isEmpty(player, new SimpleCollisionBox(
+                    box.minX + COLLISION_EPSILON + x, box.minY - height - below, box.minZ + COLLISION_EPSILON + z,
+                    box.maxX - COLLISION_EPSILON + x, box.minY - COLLISION_EPSILON, box.maxZ - COLLISION_EPSILON + z, false));
+        }
+
+        return isEmpty(player, player.boundingBox.copy().offset(x, -height, z));
     }
 
     public static void handleInsideBlocks(GrimPlayer player) {
@@ -574,18 +590,35 @@ public final class Collisions {
         }
     }
 
+    // Needs the tick end packet (1.21.2+ client and server), without it 0.03 hides ticks the slime slows.
+    // Riding isn't simulated either, the mob gets slowed and we only track the player here.
+    // 1.21.2-1.21.3 keep the lenience, through via they desync at teleports and it's what lets us catch back up on slime
+    public static boolean simulatesSlime(GrimPlayer player) {
+        return player.supportsEndTick() && !player.inVehicle() && player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_21_4);
+    }
+
+    // Since 1.21.2 the block under you is stepped on after travel, not inside the move (#2706)
+    private static void stepOnSlime(GrimPlayer player) {
+        if (!simulatesSlime(player) || !player.onGround || player.isSneaking) return;
+
+        StateType on = BlockProperties.getOnPos(player, player.mainSupportingBlockData, new Vector3d(player.x, player.y, player.z));
+        if (on != StateTypes.SLIME_BLOCK) return;
+
+        double y = Math.abs(player.clientVelocity.getY());
+        if (y < 0.1) {
+            double slow = 0.4 + y * 0.2;
+            player.clientVelocity.multiply(slow, 1, slow);
+        }
+    }
+
     // Implementation of Collisions#handleInsideBlocks for >= 1.21.2
     public static void applyEffectsFromBlocks(GrimPlayer player) {
         if (player.getClientVersion().isOlderThan(ClientVersion.V_1_21_2)) {
             return;
         }
 
-        // Reset stuck speed so it can update
-        if (player.stuckSpeedMultiplier.getX() < 0.99) {
-            player.uncertaintyHandler.lastStuckSpeedMultiplier.reset();
-        }
+        stepOnSlime(player);
 
-        player.resetStuckSpeedMultiplier();
         player.finalMovementsThisTick.clear();
 
         Vector3d from = new Vector3d(player.lastX, player.lastY, player.lastZ);
@@ -605,7 +638,13 @@ public final class Collisions {
             }
         }
 
+        player.touchedWaterWhileMoving = false;
         Collisions.resolveBlockEffects(player, player.finalMovementsThisTick);
+
+        // 26.4 scales the fall distance by the fluids it is in, and clears it if it moved through water
+        if (clientVersion.isNewerThanOrEquals(ClientVersion.V_26_4)) {
+            player.fallDistance *= player.touchedWaterWhileMoving ? 0.0F : player.fluidInteraction.getFallDistanceMultiplier();
+        }
 
         if (player.stuckSpeedMultiplier.getX() < 0.9) {
             // Reset fall distance if stuck in block
@@ -616,6 +655,14 @@ public final class Collisions {
         if (player.isFlying) {
             player.stuckSpeedMultiplier = StuckSpeed.NONE;
         }
+    }
+
+    public static void updateStuckSpeed(GrimPlayer player) {
+        player.resetStuckSpeedMultiplier();
+        if (player.isFlying) return;
+
+        Vector3d position = new Vector3d(player.x, player.y, player.z);
+        resolveBlockEffects(player, new Vector3dm(), false, List.of(new GrimPlayer.Movement(position, position)));
     }
 
     public static void resolveBlockEffects(GrimPlayer player, Vector3d from, Vector3d to) {

@@ -5,7 +5,9 @@ import com.github.retrooper.packetevents.protocol.player.InteractionHand;
 import com.github.retrooper.packetevents.protocol.world.dimension.DimensionType;
 import com.github.retrooper.packetevents.util.Vector3d;
 import lombok.Getter;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Range;
 
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -17,11 +19,17 @@ public class PacketStateData {
     public boolean lastPacketWasTeleport = false;
     public boolean cancelDuplicatePacket, lastPacketWasOnePointSeventeenDuplicate = false;
     public boolean lastTransactionPacketWasValid = false;
-    public volatile int lastSlotSelected;
+    public volatile @Range(from = 0, to = 8) byte lastSlotSelected;
     public int lastClientSlotChangeTransaction = Integer.MIN_VALUE;
-    public InteractionHand itemInUseHand = InteractionHand.MAIN_HAND;
+    @Getter private boolean isUsingItemInOffHand;
     public long lastRiptide = 0;
     public boolean tryingToRiptide = false;
+    public final LastUseItem<ItemType> lastUseItem = new LastUseItem<>();
+    // The riptide claimed is from a use only the server's word can have started (see LastUseItem)
+    public boolean riptideUseUnproven;
+    // The tick ends since PlayerBaseTick last ran, 2 for any more: 1 while the client's last tick was our last base tick.
+    // Never 1 for a client that sends no tick end
+    public byte tickEndsSinceBaseTick = 2;
     public int slowedByUsingItemTransaction = Integer.MIN_VALUE;
     public final AtomicInteger metaUseSeq = new AtomicInteger();
     public final AtomicInteger clientUseSeq = new AtomicInteger();
@@ -31,6 +39,8 @@ public class PacketStateData {
     public ItemType lastSentOffHandType;
     private volatile @Nullable ScheduledFuture<?> pendingMetaTimeoutFuture;
     private volatile @Nullable ScheduledFuture<?> pendingUseAntiStickFuture;
+    // The ping the server's last gliding change was applied on. It went out in front of that packet
+    public int glidingChangeTransaction = Integer.MIN_VALUE;
     public boolean receivedSteerVehicle = false;
     // This works on 1.8 only
     public boolean didLastLastMovementIncludePosition = false;
@@ -39,11 +49,11 @@ public class PacketStateData {
     public boolean didSendMovementBeforeTickEnd = false;
     public KnownInput knownInput = KnownInput.DEFAULT;
     public Vector3d lastClaimedPosition = Vector3d.zero();
-    public float lastHealth, lastSaturation;
-    public int lastFood;
+    public boolean lastHealthUpdateWasDead;
+    public byte lastFood;
     public boolean lastServerTransWasValid = false;
     @Getter
-    private volatile int slowedByUsingItemSlot = Integer.MIN_VALUE;
+    private volatile @Range(from = -1, to = 8) byte slowedByUsingItemSlot = -1;
     public boolean sendingBundlePacket;
     public boolean showsDeathScreen = true;
     // Send-side world state updated synchronously on JOIN_GAME/RESPAWN to avoid double-RESPAWN lag races
@@ -54,11 +64,19 @@ public class PacketStateData {
     public boolean horseInteractCausedForcedRotation = false;
 
     public void setSlowedByUsingItem(boolean slowedByUsingItem) {
-        slowedByUsingItemSlot = slowedByUsingItem ? lastSlotSelected : Integer.MIN_VALUE;
+        slowedByUsingItemSlot = slowedByUsingItem ? lastSlotSelected : -1;
     }
 
     public boolean isSlowedByUsingItem() {
-        return slowedByUsingItemSlot != Integer.MIN_VALUE;
+        return slowedByUsingItemSlot != -1;
+    }
+
+    public void setItemInUseHand(@NotNull InteractionHand hand) {
+        this.isUsingItemInOffHand = hand == InteractionHand.OFF_HAND;
+    }
+
+    public @NotNull InteractionHand getItemInUseHand() {
+        return isUsingItemInOffHand ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
     }
 
     public int nextMetaUseSeq() {

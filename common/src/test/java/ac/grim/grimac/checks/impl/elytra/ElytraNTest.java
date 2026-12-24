@@ -120,6 +120,7 @@ class ElytraNTest {
         GrimPlayerFixture.set(check, "verbose", new VerboseBuf());
         GrimPlayerFixture.set(check, "configEnabled", true);
         GrimPlayerFixture.set(check, "isEnabled", true);
+        GrimPlayerFixture.set(check, "checkData", ElytraN.class.getAnnotation(ac.grim.grimac.checks.CheckData.class));
         GrimPlayerFixture.set(check, "clock", (LongSupplier) () -> nowMs);
         GrimPlayerFixture.set(check, "lastMovementTime", nowMs - 2000L);
         GrimPlayerFixture.set(check, "anchor", new Vector3d(player.x, player.y, player.z));
@@ -148,7 +149,7 @@ class ElytraNTest {
             sections[sectionIndex] = section;
             int baseY = (sectionIndex << 4) - 64;
             WrappedBlockState air = WrappedBlockState.getDefaultState(VERSION, StateTypes.AIR);
-            when(section.get(eq(VERSION), anyInt(), anyInt(), anyInt(), eq(false))).thenAnswer(call ->
+            when(section.get(any(ClientVersion.class), anyInt(), anyInt(), anyInt(), eq(false))).thenAnswer(call ->
                     blocks.getOrDefault(new Vector3i(call.getArgument(1), baseY + (int) call.getArgument(2), call.getArgument(3)), air));
         }
     }

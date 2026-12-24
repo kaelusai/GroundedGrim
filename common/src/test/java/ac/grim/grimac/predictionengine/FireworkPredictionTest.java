@@ -12,13 +12,16 @@ import ac.grim.grimac.predictionengine.predictions.PredictionEngineWaterLegacy;
 import ac.grim.grimac.testutil.GrimPlayerFixture;
 import ac.grim.grimac.utils.collisions.datatypes.SimpleCollisionBox;
 import ac.grim.grimac.utils.data.VectorData;
+import ac.grim.grimac.utils.data.packetentity.PacketEntity;
 import ac.grim.grimac.utils.latency.CompensatedFireworks;
 import ac.grim.grimac.utils.math.TrigHandler;
 import ac.grim.grimac.utils.math.Vector3dm;
 import ac.grim.grimac.utils.nmsutil.ReachUtils;
 import ac.grim.grimac.utils.nmsutil.StuckSpeed;
 import com.github.retrooper.packetevents.protocol.attribute.Attributes;
+import com.github.retrooper.packetevents.protocol.entity.type.EntityTypes;
 import com.github.retrooper.packetevents.protocol.player.ClientVersion;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -37,6 +40,7 @@ import static org.mockito.Mockito.when;
 class FireworkPredictionTest {
     private final PredictionEngineElytra engine = new PredictionEngineElytra();
     private GrimPlayer player;
+    private Int2ObjectOpenHashMap<PacketEntity> entityMap;
 
     @BeforeAll
     static void initializePacketEvents() {
@@ -51,7 +55,10 @@ class FireworkPredictionTest {
         player.yaw = -90;
         player.lastYaw = -95;
         when(player.canGlide()).thenReturn(true);
+        when(player.getPossibleVelocitiesMinusKnockback()).thenCallRealMethod();
         when(player.compensatedEntities.self.getAttributeValue(Attributes.GRAVITY)).thenReturn(0.08);
+        entityMap = new Int2ObjectOpenHashMap<>();
+        GrimPlayerFixture.set(player.compensatedEntities, "entityMap", entityMap);
         GrimPlayerFixture.set(player, "lastInstanceManager", new LastInstanceManager(player));
         GrimPlayerFixture.set(player, "trigHandler", new TrigHandler(player));
         GrimPlayerFixture.set(player, "fireworks", new CompensatedFireworks(player));
@@ -59,7 +66,6 @@ class FireworkPredictionTest {
         when(pointThree.canPredictNextVerticalMovement()).thenReturn(true);
         GrimPlayerFixture.set(player, "pointThreeEstimator", pointThree);
         var uncertainty = new UncertaintyHandler(player);
-        uncertainty.fireworkResidualCap = 0.05;
         GrimPlayerFixture.set(player, "uncertaintyHandler", uncertainty);
         var sneaking = mock(SneakingEstimator.class);
         when(sneaking.getSneakingPotentialHiddenVelocity()).thenReturn(new SimpleCollisionBox());
@@ -70,7 +76,8 @@ class FireworkPredictionTest {
     void aTrackedRocketDoesNotIncreaseUnboostedMomentum() {
         player.clientVelocity = new Vector3dm(4, -0.15, 0);
         Vector3dm coasting = glide(player.clientVelocity.clone());
-        player.fireworks.addNewFirework(1);
+        addRocket(1);
+        player.fireworks.onPredictionComplete(null);
         List<VectorData> candidates = candidates(engine);
 
         assertEquals(0, predictionError(engine, candidates, coasting), 1e-9);
@@ -78,34 +85,35 @@ class FireworkPredictionTest {
     }
 
     @Test
-    void bothRocketDirectionsAndMixedPushesAreAcceptedDuringATurn() {
+    void singleAndStackedRocketsMatchExactBoostWithZeroResidualBox() {
         player.clientVelocity = new Vector3dm(0.6, -0.1, 0);
-        player.fireworks.addNewFirework(1);
-        player.fireworks.addNewFirework(2);
+        addRocket(1);
+        addRocket(2);
+        player.fireworks.onPredictionComplete(null);
         List<VectorData> candidates = candidates(engine);
-        Vector3dm previous = ReachUtils.getLook(player, player.lastYaw, player.lastPitch);
-        Vector3dm current = ReachUtils.getLook(player, player.yaw, player.pitch);
+        Vector3dm look = ReachUtils.getLook(player, player.yaw, player.pitch);
 
-        assertEquals(0, predictionError(engine, candidates, glide(boost(previous))), 1e-9);
-        assertEquals(0, predictionError(engine, candidates, glide(boost(current))), 1e-9);
-        Vector3dm mixed = boost(previous);
-        PredictionEngineElytra.applyFireworkBoost(mixed, current);
-        assertEquals(0, predictionError(engine, candidates, glide(mixed)), 1e-9);
+        Vector3dm oneRocket = boost(look);
+        Vector3dm twoRockets = CompensatedFireworks.boost(oneRocket.clone(), look);
+        assertEquals(0, predictionError(engine, candidates, glide(oneRocket)), 1e-9);
+        assertEquals(0, predictionError(engine, candidates, glide(twoRockets)), 1e-9);
+        // Zero fireworksBox means even a small excess outward acceleration over exact boost is rejected.
+        assertTrue(predictionError(engine, candidates, glide(oneRocket).add(0.005, 0, 0)) > 0.004);
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void waterPredictionStillToleratesRocketDirectionUncertainty(boolean legacy) {
+    void waterPredictionReceivesPreviousTickRocketImpulse(boolean legacy) {
         if (legacy) when(player.getClientVersion()).thenReturn(ClientVersion.V_1_12_2);
         PredictionEngine water = legacy ? new PredictionEngineWaterLegacy() : new PredictionEngineWater();
         player.wasTouchingWater = true;
         player.clientVelocity = new Vector3dm(0.6, -0.1, 0);
-        player.fireworks.addNewFirework(1);
+        addRocket(1);
+        player.fireworks.onPredictionComplete(null);
         List<VectorData> candidates = candidates(water);
 
-        Vector3dm previous = ReachUtils.getLook(player, player.lastYaw, player.lastPitch);
-        Vector3dm current = ReachUtils.getLook(player, player.yaw, player.pitch);
-        assertEquals(0, predictionError(water, candidates, boost(current).midpoint(boost(previous))), 1e-9);
+        Vector3dm look = ReachUtils.getLook(player, player.yaw, player.pitch);
+        assertEquals(0, predictionError(water, candidates, boost(look)), 1e-9);
     }
 
     @Test
@@ -137,13 +145,15 @@ class FireworkPredictionTest {
     void coastingIsAcceptedAroundRocketSpawnAndRemoval() {
         player.clientVelocity = new Vector3dm(0.6, -0.1, 0);
         Vector3dm coast = glide(player.clientVelocity.clone());
-        Vector3dm boosted = glide(boost(ReachUtils.getLook(player, player.lastYaw, player.lastPitch)));
+        Vector3dm boosted = glide(boost(ReachUtils.getLook(player, player.yaw, player.pitch)));
         assertEquals(0, predictionError(engine, candidates(engine), coast), 1e-9);
 
-        player.fireworks.addNewFirework(1);
+        addRocket(1);
+        player.fireworks.onPredictionComplete(null);
         assertEquals(0, predictionError(engine, candidates(engine), coast), 1e-9);
         assertEquals(0, predictionError(engine, candidates(engine), boosted), 1e-9);
 
+        // 1-tick grace keeps the prepared boost valid through the removal tick.
         player.fireworks.removeFirework(1);
         assertEquals(0, predictionError(engine, candidates(engine), coast), 1e-9);
         assertEquals(0, predictionError(engine, candidates(engine), boosted), 1e-9);
@@ -154,17 +164,24 @@ class FireworkPredictionTest {
         assertEquals(0, predictionError(engine, expired, coast), 1e-9);
     }
 
+    private void addRocket(int id) {
+        entityMap.put(id, new PacketEntity(player, null, EntityTypes.FIREWORK_ROCKET, 0, 0, 0));
+        player.fireworks.addNewFirework(id);
+    }
+
     private Vector3dm prepareRocketBeforeTravel() {
         when(player.getClientVersion()).thenReturn(ClientVersion.V_1_21_11);
         when(player.supportsEndTickPreVia()).thenReturn(true);
         player.yaw = player.lastYaw = -90;
         player.lastPitch = -13;
-        player.pitch = -17;
-        Vector3dm look = ReachUtils.getLook(player, player.lastYaw, player.lastPitch);
+        player.pitch = -13;
+        Vector3dm look = ReachUtils.getLook(player, player.yaw, player.pitch);
         player.clientVelocity = look.clone().multiply(1.7).add(0, -0.03, 0);
-        player.fireworks.addNewFirework(1);
+        addRocket(1);
+        // FireworkRocketEntity ticked at the end of the previous gliding tick.
+        player.fireworks.onPredictionComplete(null);
+        player.pitch = -17;
 
-        // FireworkRocketEntity ticks before this movement, while the player is still gliding.
         Vector3dm velocity = player.clientVelocity;
         return velocity.clone().add(look.clone().multiply(0.1))
                 .add(look.clone().multiply(1.5).subtract(velocity).multiply(0.5));
@@ -173,7 +190,7 @@ class FireworkPredictionTest {
     private List<VectorData> candidates(PredictionEngine predictor) {
         player.uncertaintyHandler.tickFireworksBox();
         return predictor.applyInputsToVelocityPossibilities(player,
-                Set.of(new VectorData(player.clientVelocity.clone(), VectorData.VectorType.Normal)), 0);
+                player.getPossibleVelocitiesMinusKnockback(), 0);
     }
 
     private double predictionError(PredictionEngine predictor, List<VectorData> candidates, Vector3dm movement) {
@@ -184,7 +201,7 @@ class FireworkPredictionTest {
 
     private Vector3dm boost(Vector3dm look) {
         Vector3dm velocity = player.clientVelocity.clone();
-        PredictionEngineElytra.applyFireworkBoost(velocity, look);
+        CompensatedFireworks.boost(velocity, look);
         return velocity;
     }
 

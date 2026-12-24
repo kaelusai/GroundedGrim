@@ -8,7 +8,7 @@ import ac.grim.grimac.utils.anticheat.update.PredictionComplete;
 import ac.grim.grimac.utils.nmsutil.BlockUtil;
 import com.github.retrooper.packetevents.protocol.world.states.type.StateTypes;
 
-@CheckData(name = "ElytraM", description = "Checks for velocity discontinuities during elytra flight", experimental = true, decay = 0.05, setback = 5)
+@CheckData(name = "ElytraM", description = "Checks for velocity discontinuities during elytra flight", experimental = true, decay = 0.05f, setback = 5)
 public class ElytraM extends Check implements PostPredictionListener {
 
     private double lastDeltaX, lastDeltaY, lastDeltaZ;

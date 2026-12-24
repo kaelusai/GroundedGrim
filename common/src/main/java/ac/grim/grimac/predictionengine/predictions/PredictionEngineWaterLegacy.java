@@ -17,12 +17,6 @@ public class PredictionEngineWaterLegacy extends PredictionEngine {
     }
 
     @Override
-    public List<VectorData> applyInputsToVelocityPossibilities(GrimPlayer player, Set<VectorData> possibleVectors, float speed) {
-        return super.applyInputsToVelocityPossibilities(player, PredictionEngineElytra.withFireworkBoosts(player, possibleVectors), speed);
-    }
-
-
-    @Override
     public void addJumpsToPossibilities(GrimPlayer player, Set<VectorData> existingVelocities) {
         for (VectorData vector : new HashSet<>(existingVelocities)) {
             existingVelocities.add(new VectorData(vector.vector.clone().add(0, 0.04f, 0), vector, VectorData.VectorType.Jump));

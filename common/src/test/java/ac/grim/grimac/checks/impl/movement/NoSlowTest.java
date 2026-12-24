@@ -94,7 +94,7 @@ class NoSlowTest {
         noSlow = spy(new NoSlow(player));
         when(player.checkManager.getNoSlow()).thenReturn(noSlow);
         player.packetStateData.setSlowedByUsingItem(true);
-        player.packetStateData.itemInUseHand = InteractionHand.MAIN_HAND;
+        player.packetStateData.setItemInUseHand(InteractionHand.MAIN_HAND);
     }
 
     @AfterEach

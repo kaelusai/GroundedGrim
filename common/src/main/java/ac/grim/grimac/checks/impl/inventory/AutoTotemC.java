@@ -17,7 +17,7 @@ import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEn
 
 // Inspired by TotemGuard by Bram1903 (https://github.com/Bram1903/TotemGuard)
 // Detects suspicious re-totem packet sequence after totem pop
-@CheckData(name = "AutoTotemC", configName = "AutoTotem", description = "Checks for suspicious swap sequence after totem pop", decay = 0.025)
+@CheckData(name = "AutoTotemC", configName = "AutoTotem", description = "Checks for suspicious swap sequence after totem pop", decay = 0.025f)
 public class AutoTotemC extends Check implements PacketReceiveListener, PacketSendListener {
 
     private int totemPopTransaction = -1;

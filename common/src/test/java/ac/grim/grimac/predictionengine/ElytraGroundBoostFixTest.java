@@ -226,7 +226,7 @@ class ElytraGroundBoostFixTest {
         assertTrue(engine.handleStartingVelocityUncertainty(player, coastCandidate, slowedCoast).distance(slowedCoast) > 0.14);
 
         Vector3dm boosted = player.clientVelocity.clone();
-        PredictionEngineElytra.applyFireworkBoost(boosted, ReachUtils.getLook(player, player.yaw, player.pitch));
+        CompensatedFireworks.boost(boosted, ReachUtils.getLook(player, player.yaw, player.pitch));
         Vector3dm rocketGlide = glideVelocity(boosted);
         VectorData rocketCandidate = new VectorData(rocketGlide.clone(), VectorData.VectorType.Firework)
                 .returnNewModified(rocketGlide.clone(), VectorData.VectorType.ElytraTravel);
@@ -296,7 +296,7 @@ class ElytraGroundBoostFixTest {
         player.uncertaintyHandler.tickFireworksBox();
 
         Vector3dm boosted = player.clientVelocity.clone();
-        PredictionEngineElytra.applyFireworkBoost(boosted, ReachUtils.getLook(player, player.yaw, player.pitch));
+        CompensatedFireworks.boost(boosted, ReachUtils.getLook(player, player.yaw, player.pitch));
         Vector3dm expected = glideVelocity(boosted);
 
         double offset = predict(new PredictionEngineElytra(), expected.clone().add(0.08, 0, 0));

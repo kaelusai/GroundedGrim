@@ -244,6 +244,7 @@ class NoSlowPredictionAnalyzerTest {
         player.stuckSpeedMultiplier = StuckSpeed.COBWEB;
         player.uncertaintyHandler.shouldSimulateStuckSpeed = true;
         player.uncertaintyHandler.stuckSpeedMultiplierMask = StuckSpeed.COBWEB.getIndex();
+        player.uncertaintyHandler.minimumStuckSpeedMultiplierMask = StuckSpeed.COBWEB.getIndex();
         when(player.isForceStuckSpeed()).thenReturn(true);
 
         // Actual movement matches unslowed*cobweb (0.0245), while c* is slowed*cobweb (0.0049).

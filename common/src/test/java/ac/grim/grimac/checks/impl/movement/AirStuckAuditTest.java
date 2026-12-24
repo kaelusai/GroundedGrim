@@ -81,14 +81,14 @@ class AirStuckAuditTest {
         GrimPlayerFixture.set(check, "verbose", new VerboseBuf());
         GrimPlayerFixture.set(check, "configEnabled", true);
         GrimPlayerFixture.set(check, "isEnabled", true);
-        GrimPlayerFixture.set(check, "experimental", true);
+        GrimPlayerFixture.set(check, "checkData", AirStuck.class.getAnnotation(ac.grim.grimac.checks.CheckData.class));
         GrimPlayerFixture.set(check, "clock", (LongSupplier) () -> nowMs);
         check.onReload(defaultConfig());
         doReturn(true).when(check).flag(any(Verbose.Writer.class));
         doReturn(true).when(check).shouldModifyPackets();
 
         when(player.compensatedWorld.getChunk(0, 0)).thenReturn(new Column(0, 0, sections, new long[sections.length], 0));
-        WrappedBlockState air = WrappedBlockState.getDefaultState(VERSION, StateTypes.AIR);
+        WrappedBlockState air = WrappedBlockState.getDefaultState(ac.grim.grimac.utils.latency.CompensatedWorld.blockVersion, StateTypes.AIR);
         when(player.compensatedWorld.getBlock(anyInt(), anyInt(), anyInt())).thenAnswer(call ->
                 blocks.getOrDefault(new Vector3i(call.getArgument(0), call.getArgument(1), call.getArgument(2)), air));
 
@@ -134,10 +134,11 @@ class AirStuckAuditTest {
     }
 
     private void block(int x, int y, int z, String state) {
+        ClientVersion blockVer = ac.grim.grimac.utils.latency.CompensatedWorld.blockVersion;
         var type = state.indexOf('[') >= 0 ? null : StateTypes.getByName(state);
         WrappedBlockState parsed = type != null
-                ? WrappedBlockState.getDefaultState(VERSION, type)
-                : WrappedBlockState.getByString(VERSION, "minecraft:" + state);
+                ? WrappedBlockState.getDefaultState(blockVer, type)
+                : WrappedBlockState.getByString(blockVer, "minecraft:" + state);
         assertNotNull(parsed, state);
         assertNotEquals(StateTypes.AIR, parsed.getType(), state);
         blocks.put(new Vector3i(x, y, z), parsed);
@@ -146,8 +147,8 @@ class AirStuckAuditTest {
             BaseChunk section = mock(BaseChunk.class);
             sections[sectionIndex] = section;
             int baseY = (sectionIndex << 4) - 64;
-            WrappedBlockState air = WrappedBlockState.getDefaultState(VERSION, StateTypes.AIR);
-            when(section.get(eq(VERSION), anyInt(), anyInt(), anyInt(), eq(false))).thenAnswer(call ->
+            WrappedBlockState air = WrappedBlockState.getDefaultState(blockVer, StateTypes.AIR);
+            when(section.get(any(ClientVersion.class), anyInt(), anyInt(), anyInt(), eq(false))).thenAnswer(call ->
                     blocks.getOrDefault(new Vector3i(call.getArgument(1), baseY + (int) call.getArgument(2), call.getArgument(3)), air));
         }
     }
@@ -218,8 +219,8 @@ class AirStuckAuditTest {
     }
 
     @Test
-    void inactiveExperimentalCheckDoesNotScanWorldChunks() {
-        when(player.isExperimentalChecks()).thenReturn(false);
+    void inactiveCheckDoesNotScanWorldChunks() throws ReflectiveOperationException {
+        GrimPlayerFixture.set(check, "configEnabled", false);
         feedStallPongs(6, 500);
         verify(player.compensatedWorld, never()).getChunk(anyInt(), anyInt());
         verify(check, never()).flag(any(Verbose.Writer.class));
@@ -399,7 +400,7 @@ class AirStuckAuditTest {
         block(8, 0, 8, "stone");
         feedStallPongs(6, 500);
         assertNotNull(pendingTeleport);
-        blocks.put(new Vector3i(8, 5, 8), WrappedBlockState.getDefaultState(VERSION, StateTypes.TORCH));
+        blocks.put(new Vector3i(8, 5, 8), WrappedBlockState.getDefaultState(ac.grim.grimac.utils.latency.CompensatedWorld.blockVersion, StateTypes.TORCH));
         pendingTeleport.run();
         verify(platform, times(1)).teleportAsync(any());
 
@@ -424,7 +425,7 @@ class AirStuckAuditTest {
         player.y = 20;
         feedStallPongs(6, 500);
         assertNotNull(pendingTeleport);
-        blocks.put(new Vector3i(8, 7, 8), WrappedBlockState.getDefaultState(VERSION, StateTypes.OAK_FENCE));
+        blocks.put(new Vector3i(8, 7, 8), WrappedBlockState.getDefaultState(ac.grim.grimac.utils.latency.CompensatedWorld.blockVersion, StateTypes.OAK_FENCE));
         pendingTeleport.run();
         verify(platform, never()).teleportAsync(any());
     }

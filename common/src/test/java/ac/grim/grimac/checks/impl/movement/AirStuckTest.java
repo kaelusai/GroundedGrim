@@ -82,7 +82,7 @@ class AirStuckTest {
         GrimPlayerFixture.set(check, "verbose", new VerboseBuf());
         GrimPlayerFixture.set(check, "configEnabled", true);
         GrimPlayerFixture.set(check, "isEnabled", true);
-        GrimPlayerFixture.set(check, "experimental", true);
+        GrimPlayerFixture.set(check, "checkData", AirStuck.class.getAnnotation(ac.grim.grimac.checks.CheckData.class));
         GrimPlayerFixture.set(check, "clock", (LongSupplier) () -> nowMs);
         check.onReload(defaultConfig());
 
@@ -147,7 +147,7 @@ class AirStuckTest {
             sections[sectionIndex] = section;
             int baseY = (sectionIndex << 4) - 64;
             WrappedBlockState air = WrappedBlockState.getDefaultState(VERSION, StateTypes.AIR);
-            when(section.get(eq(VERSION), anyInt(), anyInt(), anyInt(), eq(false))).thenAnswer(call ->
+            when(section.get(any(ClientVersion.class), anyInt(), anyInt(), anyInt(), eq(false))).thenAnswer(call ->
                     blocks.getOrDefault(new Vector3i(call.getArgument(1), baseY + (int) call.getArgument(2), call.getArgument(3)), air));
         }
     }

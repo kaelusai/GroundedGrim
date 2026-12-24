@@ -67,7 +67,7 @@ final class ItemUseStateHelper {
             if (isHandEmptyForMetaGate(player, hand)) return;
 
             player.packetStateData.setSlowedByUsingItem(true);
-            player.packetStateData.itemInUseHand = hand;
+            player.packetStateData.setItemInUseHand(hand);
         }, timeoutMs);
 
         if (future != null) {

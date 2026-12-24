@@ -11,7 +11,7 @@ import ac.grim.grimac.utils.data.VehicleData;
 
 import java.util.StringJoiner;
 
-@CheckData(name = "InventoryD", setback = 1, decay = 0.25)
+@CheckData(name = "InventoryD", setback = 1, decay = 0.25f)
 public class InventoryD extends InventoryCheck implements PostPredictionListener {
     private int horseJumpVerbose;
 

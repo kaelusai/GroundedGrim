@@ -197,7 +197,7 @@ class PacketSelfMetadataListenerTest {
         use(hand);
         acknowledge(metadata(true, hand));
         assertTrue(player.packetStateData.isSlowedByUsingItem());
-        assertEquals(hand, player.packetStateData.itemInUseHand);
+        assertEquals(hand, player.packetStateData.getItemInUseHand());
         fullSpeedMovement();
         verify(noSlow, atLeastOnce()).flagAndAlertWithSetback();
     }
@@ -226,7 +226,7 @@ class PacketSelfMetadataListenerTest {
         verify(noSlow, never()).flagAndAlertWithSetback();
         acknowledge(before + 1);
         assertTrue(player.packetStateData.isSlowedByUsingItem());
-        assertEquals(InteractionHand.OFF_HAND, player.packetStateData.itemInUseHand);
+        assertEquals(InteractionHand.OFF_HAND, player.packetStateData.getItemInUseHand());
     }
 
     @Test
@@ -262,7 +262,7 @@ class PacketSelfMetadataListenerTest {
         use(InteractionHand.OFF_HAND);
         acknowledge(before + 1);
         assertTrue(player.packetStateData.isSlowedByUsingItem());
-        assertEquals(InteractionHand.OFF_HAND, player.packetStateData.itemInUseHand);
+        assertEquals(InteractionHand.OFF_HAND, player.packetStateData.getItemInUseHand());
     }
 
     @Test
@@ -275,7 +275,7 @@ class PacketSelfMetadataListenerTest {
         verify(noSlow, never()).flagAndAlertWithSetback();
         acknowledge(before + 1);
         assertTrue(player.packetStateData.isSlowedByUsingItem());
-        assertEquals(InteractionHand.OFF_HAND, player.packetStateData.itemInUseHand);
+        assertEquals(InteractionHand.OFF_HAND, player.packetStateData.getItemInUseHand());
     }
 
     @ParameterizedTest
@@ -311,7 +311,7 @@ class PacketSelfMetadataListenerTest {
         acknowledge(before + 1);
 
         assertTrue(player.packetStateData.isSlowedByUsingItem());
-        assertEquals(InteractionHand.MAIN_HAND, player.packetStateData.itemInUseHand);
+        assertEquals(InteractionHand.MAIN_HAND, player.packetStateData.getItemInUseHand());
     }
 
     @Test
@@ -341,7 +341,7 @@ class PacketSelfMetadataListenerTest {
 
         timeout.run();
         assertTrue(player.packetStateData.isSlowedByUsingItem());
-        assertEquals(InteractionHand.MAIN_HAND, player.packetStateData.itemInUseHand);
+        assertEquals(InteractionHand.MAIN_HAND, player.packetStateData.getItemInUseHand());
 
         player.packetStateData.setSlowedByUsingItem(false);
         player.packetStateData.lastSlotSelected = 1;

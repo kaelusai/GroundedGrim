@@ -1,28 +1,11 @@
-import versioning.BuildConfig
-
 plugins {
     `maven-publish`
     grim.`base-conventions`
 }
 
 repositories {
-    val localOverride = if (BuildConfig.mavenLocalOverride) mavenLocal() else null
-
     // Grim API & PacketEvents
-    val grimPublicReleases = maven("https://maven.grim.ac/public/releases") {
-        mavenContent { releasesOnly() }
-    }
-    val grimPublicSnapshots = maven("https://maven.grim.ac/public/snapshots") {
-        mavenContent { snapshotsOnly() }
-    }
-    val grimLegacySnapshots = maven("https://repo.grim.ac/snapshots")
-    exclusiveContent {
-        forRepositories(*listOfNotNull(localOverride, grimPublicReleases, grimPublicSnapshots, grimLegacySnapshots).toTypedArray())
-        filter {
-            includeGroup("ac.grim.grimac")
-            includeGroup("com.github.retrooper")
-        }
-    }
+    grimPublicArtifacts()
 
     // ViaVersion
     exclusive("https://repo.viaversion.com", { mavenContent { releasesOnly() } }) {
@@ -90,13 +73,14 @@ dependencies {
     testImplementation(libs.packetevents.api)
     testImplementation(libs.packetevents.netty.common)
     testImplementation(testlibs.mockito)
+    testImplementation("org.xerial:sqlite-jdbc:3.46.1.3")
     testCompileOnly("org.jspecify:jspecify:1.0.0")
     testRuntimeOnly(libs.netty)
-    testImplementation("org.xerial:sqlite-jdbc:3.46.1.3")
     testRuntimeOnly(libs.grim.internal.shims)
     testRuntimeOnly(testlibs.guava)
     testRuntimeOnly(testlibs.gson)
     testRuntimeOnly(libs.adventure.nbt)
+    testRuntimeOnly("net.kyori:adventure-text-serializer-gson:${libs.versions.adventure.asProvider().get()}")
     testRuntimeOnly(libs.viaversion)
     testRuntimeOnly(testlibs.junitPlatformLauncher)
 }

@@ -23,10 +23,10 @@ public final class EntityMovementTransaction implements Runnable {
     private final int transaction;
     private final TrackerData tracker;
     private boolean started;
+    private PacketEntity receiver;
 
     @Override
     public void run() {
-        PacketEntity receiver = player.compensatedEntities.getEntity(entityId);
         if (started) {
             if (hasPos && player.compensatedEntities.getTrackedEntity(entityId) == tracker) {
                 tracker.acknowledgePositionUpdate(transaction + 1);
@@ -36,6 +36,7 @@ public final class EntityMovementTransaction implements Runnable {
         }
 
         started = true;
+        receiver = player.compensatedEntities.getEntity(entityId);
         if (receiver == null) {
             return;
         }
