@@ -2,6 +2,7 @@ package ac.grim.grimac.predictionengine.predictions;
 
 import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.predictionengine.BlockPush;
+import ac.grim.grimac.predictionengine.ElytraUncertainty;
 import ac.grim.grimac.predictionengine.EntityPushSimulator;
 import ac.grim.grimac.predictionengine.SneakingEstimator;
 import ac.grim.grimac.predictionengine.UncertaintyHandler;
@@ -90,7 +91,6 @@ public class PredictionEngine {
         Vector3dm beforeCollisionMovement = null;
         Vector3dm realBeforeCollisionMovement = null;
         Vector3dm originalClientVel = player.clientVelocity.clone();
-        NoSlowPredictionAnalyzer noSlowAnalyzer = NoSlowPredictionAnalyzer.createIfActive(this, player, speed, originalClientVel);
 
         SimpleCollisionBox originalBB = player.boundingBox;
         // 0.03 doesn't exist with vehicles, thank god
@@ -101,6 +101,7 @@ public class PredictionEngine {
 
         player.skippedTickInActualMovement = false;
 
+        NoSlowPredictionAnalyzer noSlowAnalyzer = NoSlowPredictionAnalyzer.createIfActive(this, player, speed, originalClientVel);
         float stepUpHeight = player.getMaxUpStep();
         for (VectorData clientVelAfterInput : possibleVelocities) {
             Vector3dm primaryPushMovement = handleStartingVelocityUncertainty(player, clientVelAfterInput, player.actualMovement);
@@ -195,13 +196,13 @@ public class PredictionEngine {
             }
         }
 
-        if (noSlowAnalyzer != null) {
-            noSlowAnalyzer.finish(bestCollisionVel, originalBB, pointThreeThanksMojang);
-        }
-
         Objects.requireNonNull(bestCollisionVel, "bestCollisionVel");
         Objects.requireNonNull(beforeCollisionMovement, "beforeCollisionMovement");
         Objects.requireNonNull(realBeforeCollisionMovement, "realBeforeCollisionMovement");
+
+        if (noSlowAnalyzer != null) {
+            noSlowAnalyzer.finish(bestCollisionVel, originalBB, pointThreeThanksMojang);
+        }
 
         player.clientVelocity = realBeforeCollisionMovement.clone();
         player.predictedVelocity = bestCollisionVel; // Set predicted vel to get the vector types later in the move method
@@ -254,7 +255,10 @@ public class PredictionEngine {
 
     // 0.03 has some quite bad interactions with velocity + explosions (one extremely stupid line of code... thanks mojang)
     private void addZeroPointThreeToPossibilities(float speed, GrimPlayer player, List<VectorData> possibleVelocities) {
-        if ((player.isGliding && player.wasGliding) && player.clientVelocity.length() >= player.getMovementThreshold()) {
+        double threshold = player.getMovementThreshold();
+        if (((player.isGliding && player.clientVelocity.length() >= threshold)
+                || (player.wasGliding && player.clientVelocity.length() >= threshold * 2))
+                && !player.uncertaintyHandler.wasAffectedByStuckSpeed()) {
             return;
         }
 
@@ -588,33 +592,16 @@ public class PredictionEngine {
             bonusY += scaledTolerance;
         }
 
-        // Mace + wind-charge launch can push Y impulse to ~+1.5 m/tick on the same tick
-        // a START_FALL_FLYING fires. Bonus only on first 3 ticks of the toggle so spam-toggle
-        // cannot keep this window open continuously.
-        if (player.isGliding && (player.onGround || player.lastOnGround || player.verticalCollision)
-                && player.uncertaintyHandler.lastGlidingChange.hasOccurredSince(2)) {
-            terms[UncertaintyHandler.TERM_GLIDE_LAUNCH] = 0.45;
-            additionHorizontal += Math.min(0.3, player.clientVelocity.length() * 0.15);
-            bonusY += 0.45;
-        }
-
-        if (player.uncertaintyHandler.lastGlidingChange.hasOccurredSince(4)) {
-            double decay = 1.0 - player.uncertaintyHandler.lastGlidingChange.getTicksSince() / 5.0;
-            terms[UncertaintyHandler.TERM_GLIDE_TOGGLE] = 0.20 * decay;
-            additionHorizontal += 0.10 * decay;
-            bonusY += 0.20 * decay;
-        }
-
         boolean isElytraFlight = player.isGliding && player.wasGliding;
+        boolean isElytraCandidate = ElytraUncertainty.isElytraCandidate(isElytraFlight, vector);
 
-        if (player.uncertaintyHandler.lastHardCollidingLerpingEntity.hasOccurredSince(2)) {
-            double entityUncertainty = isElytraFlight ? 0.03 : 0.1;
-            terms[UncertaintyHandler.TERM_HARD_ENTITY] = entityUncertainty;
-            additionHorizontal += entityUncertainty;
-            bonusY += entityUncertainty;
+        if (!isElytraCandidate && player.uncertaintyHandler.lastHardCollidingLerpingEntity.hasOccurredSince(2)) {
+            terms[UncertaintyHandler.TERM_HARD_ENTITY] = 0.1;
+            additionHorizontal += 0.1;
+            bonusY += 0.1;
         }
 
-        if (!isElytraFlight && (pistonX != 0 || pistonY != 0 || pistonZ != 0)) {
+        if (!isElytraCandidate && (pistonX != 0 || pistonY != 0 || pistonZ != 0)) {
             terms[UncertaintyHandler.TERM_PISTON] = 0.1;
             additionHorizontal += 0.1;
             bonusY += 0.1;
@@ -624,7 +611,7 @@ public class PredictionEngine {
         // below it and zeroes it (box is zero here) - tolerate one clamp-width when knockback is pending (the
         // cause, incl. a distant attacker where no entity is near) or a pushable entity is near. Bounded, non-
         // compounding, server-gated, no fly/step.
-        if (!isElytraFlight && (player.likelyKB != null || player.firstBreadKB != null
+        if (!isElytraCandidate && (player.likelyKB != null || player.firstBreadKB != null
                 || player.uncertaintyHandler.lastPushableNear.hasOccurredSince(20))) {
             terms[UncertaintyHandler.TERM_KB_RESYNC] = 0.003;
             bonusY += 0.003;
@@ -656,7 +643,9 @@ public class PredictionEngine {
             EntityPushSimulator.PushRange push = player.uncertaintyHandler.pushRange;
             double residual = Math.min(avgColliding * 0.08, 0.025);
             // floor at the vanilla per-axis push cap when a pushable entity was recently near (lag-comp overlap misses at high ping)
-            if (player.uncertaintyHandler.lastPushableNear.hasOccurredSince(3)) residual = Math.max(residual, 0.05);
+            if (!isElytraCandidate && player.uncertaintyHandler.lastPushableNear.hasOccurredSince(3)) {
+                residual = Math.max(residual, 0.05);
+            }
             terms[UncertaintyHandler.TERM_ENTITY_PUSH] = Math.max(
                     Math.max(residual, push.maxX), Math.max(-push.minX, Math.max(push.maxZ, -push.minZ)));
             Vector3dm minNoPush = min.clone();
@@ -681,22 +670,8 @@ public class PredictionEngine {
             }
         }
 
-        if (isElytraFlight && (player.verticalCollision || player.lastOnGround || player.onGround)
-                && player.uncertaintyHandler.fireworksBox != null) {
-            player.uncertaintyHandler.boxMutatorScratch |= UncertaintyHandler.BOX_ELYTRA_GROUND;
-            // X/Z masking only when descending into ground (closes the level/rising ceiling-grind exploit);
-            // the Y collision-stop is kept for both directions (it doesn't mask horizontal speed).
-            if (vector.vector.getY() < 0) {
-                double bonus = Math.min(0.2, Math.abs(vector.vector.getY()) * 0.15);
-                minVector.setX(minVector.getX() - bonus);
-                minVector.setZ(minVector.getZ() - bonus);
-                maxVector.setX(maxVector.getX() + bonus);
-                maxVector.setZ(maxVector.getZ() + bonus);
-                maxVector.setY(Math.max(maxVector.getY(), 0));
-            } else if (vector.vector.getY() > 0) {
-                minVector.setY(Math.min(minVector.getY(), 0));
-            }
-        }
+        ElytraUncertainty.applyGlideLaunchUncertainty(player, maxVector);
+        ElytraUncertainty.applyElytraGroundFireworkBounds(player, vector, minVector, maxVector, isElytraFlight);
 
         // Handles stuff like missing idle packet causing gravity to be missed (plus 0.03 of course)
         double gravityOffset = player.pointThreeEstimator.getAdditionalVerticalUncertainty(vector);
@@ -727,7 +702,7 @@ public class PredictionEngine {
 
         // Hidden slime block bounces by missing idle tick and 0.03
         // Not for ridden mobs, they move every tick so the bounce is never hidden
-        if (!isElytraFlight && player.actualMovement.getY() >= 0 && player.uncertaintyHandler.influencedByBouncyBlock()
+        if (!isElytraCandidate && player.actualMovement.getY() >= 0 && player.uncertaintyHandler.influencedByBouncyBlock()
                 && !(player.inVehicle() && player.compensatedEntities.self.getRiding().isLivingEntity)) {
             if (player.uncertaintyHandler.thisTickSlimeBlockUncertainty != 0 && !vector.isJump()) { // jumping overrides slime block
                 player.uncertaintyHandler.boxMutatorScratch |= UncertaintyHandler.BOX_SLIME;
@@ -750,7 +725,7 @@ public class PredictionEngine {
         // Thank mojang for removing the idle packet resulting in this hacky mess
 
         // Vanilla doesn't apply levitation while gliding; gate like the slime/piston/shulker terms.
-        if (!isElytraFlight) {
+        if (!isElytraCandidate) {
             double beforeMinY = box.minY, beforeMaxY = box.maxY;
             double levitation = player.pointThreeEstimator.positiveLevitation(maxVector.getY());
             box.combineToMinimum(box.minX, levitation, box.minZ);
@@ -771,10 +746,7 @@ public class PredictionEngine {
         if (hiddenSneak.minX != 0 || hiddenSneak.minZ != 0 || hiddenSneak.maxX != 0 || hiddenSneak.maxZ != 0) {
             player.uncertaintyHandler.boxMutatorScratch |= UncertaintyHandler.BOX_SNEAKING;
         }
-        box.minX += hiddenSneak.minX;
-        box.minZ += hiddenSneak.minZ;
-        box.maxX += hiddenSneak.maxX;
-        box.maxZ += hiddenSneak.maxZ;
+        ElytraUncertainty.applyHiddenSneakVelocity(box, hiddenSneak, isElytraCandidate);
 
         // Applying rocket lenience to coasting would turn it into acceleration carried into the next tick.
         if (vector.isFireworkBoost() && player.uncertaintyHandler.fireworksBox != null) {
@@ -802,7 +774,7 @@ public class PredictionEngine {
         // a Y velocity of 0 to 0.1.  Because 0.03 we don't know this so just give lenience here
         //
         // Stuck on edge also reduces the player's movement.  It's wrong by 0.05 so hard to implement.
-        if (!isElytraFlight && (player.uncertaintyHandler.stuckOnEdge.hasOccurredSince(0) || player.uncertaintyHandler.influencedBySlime())) {
+        if (!isElytraCandidate && (player.uncertaintyHandler.stuckOnEdge.hasOccurredSince(0) || player.uncertaintyHandler.influencedBySlime())) {
             player.uncertaintyHandler.boxMutatorScratch |= UncertaintyHandler.BOX_EDGE_OR_SLIME;
             // Avoid changing Y axis
             box.expandToAbsoluteCoordinates(0, box.maxY, 0);
@@ -843,11 +815,9 @@ public class PredictionEngine {
         boolean hardEntityNearby = player.uncertaintyHandler.lastHardCollidingLerpingEntity.hasOccurredSince(3);
         // Elytra flight near a hard entity must also expand toward 0,0,0, not the old expand(0.3,0.1,0.3)
         // which opened an in-air boost (upward + horizontal).
-        if (player.uncertaintyHandler.lastVehicleSwitch.hasOccurredSince(0) || hardEntityNearby || (!isElytraFlight && player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_13) && vector.vector.getY() > 0 && vector.isZeroPointZeroThree() && !Collisions.isEmpty(player, GetBoundingBox.getBoundingBoxFromPosAndSize(player, player.lastX, vector.vector.getY() + player.lastY + 0.6, player.lastZ, 0.6f, 1.26f)))) {
+        if (player.uncertaintyHandler.lastVehicleSwitch.hasOccurredSince(0) || hardEntityNearby || (!isElytraCandidate && player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_13) && vector.vector.getY() > 0 && vector.isZeroPointZeroThree() && !Collisions.isEmpty(player, GetBoundingBox.getBoundingBoxFromPosAndSize(player, player.lastX, vector.vector.getY() + player.lastY + 0.6, player.lastZ, 0.6f, 1.26f)))) {
             player.uncertaintyHandler.boxMutatorScratch |= UncertaintyHandler.BOX_HARD_ENTITY_COLLAPSE;
             box.expandToAbsoluteCoordinates(0, 0, 0);
-            // vanilla entity soft-push: 0.05/tick horizontal, Y=0. Cover it for gliders without reopening upward boost.
-            if (isElytraFlight && hardEntityNearby) box.expand(0.05, 0, 0.05);
         }
 
 
@@ -896,7 +866,7 @@ public class PredictionEngine {
             maxVector.setZ(Math.max(maxVector.getZ() + pistonZ, pistonZ));
         }
 
-        if (!isElytraFlight && player.uncertaintyHandler.lastShulkerBoxNearby.hasOccurredSince(3)
+        if (!isElytraCandidate && player.uncertaintyHandler.lastShulkerBoxNearby.hasOccurredSince(3)
                 && !hardEntityNearby) {
             player.uncertaintyHandler.boxMutatorScratch |= UncertaintyHandler.BOX_SHULKER;
             maxVector.setY(Math.min(maxVector.getY(), 0.55));

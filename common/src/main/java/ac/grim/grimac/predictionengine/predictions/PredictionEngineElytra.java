@@ -1,6 +1,7 @@
 package ac.grim.grimac.predictionengine.predictions;
 
 import ac.grim.grimac.player.GrimPlayer;
+import ac.grim.grimac.predictionengine.ElytraUncertainty;
 import ac.grim.grimac.utils.data.IndexedVector3d;
 import ac.grim.grimac.utils.data.VectorData;
 import ac.grim.grimac.utils.math.GrimMath;
@@ -93,7 +94,7 @@ public class PredictionEngineElytra extends PredictionEngine {
     public static int cappedFireworksForBoost(GrimPlayer player) {
         int rawMaxFireworks = player.fireworks.getMaxFireworksAppliedPossible();
         if (!player.isGliding && !player.canGlide()) {
-            int cap = player.uncertaintyHandler.lastGlidingChange.hasOccurredSince(4) ? 2 : 1;
+            int cap = ElytraUncertainty.shouldUseDualState(player) ? 2 : 1;
             return Math.min(cap, rawMaxFireworks);
         }
         return Math.min(rawMaxFireworks, MAX_SIMULATED_FIREWORKS);
@@ -123,8 +124,7 @@ public class PredictionEngineElytra extends PredictionEngine {
         List<VectorData> results = new ArrayList<>();
 
         int maxFireworks = cappedFireworksForBoost(player);
-        boolean hasFireworks = maxFireworks > 0 && (player.isGliding || player.wasGliding
-                || player.uncertaintyHandler.lastGlidingChange.hasOccurredSince(4));
+        boolean hasFireworks = maxFireworks > 0 && (player.isGliding || ElytraUncertainty.shouldUseDualState(player));
         // We must bruteforce Optifine ShitMath
         for (int shitmath = 0; shitmath <= 1; shitmath++, player.trigHandler.toggleShitMath()) {
             Vector3dm currentLook = ReachUtils.getLook(player, player.yaw, player.pitch);
