@@ -87,13 +87,16 @@ public class PredictionEngineElytra extends PredictionEngine {
     // legit cases (1 just-fired + 1 still active), but never raw — otherwise N-rocket brute
     // forcing in the transition window grants ~0.85*N m/tick burst tolerance per tick.
     // Shared by the water engines, which also keep the glide flag (and thus the boost) underwater.
+    // At n=12, 2^-12 residual is <= 0.0016 even on 180-deg turns, below fireworkResidualFloor (0.003).
+    public static final int MAX_SIMULATED_FIREWORKS = 12;
+
     public static int cappedFireworksForBoost(GrimPlayer player) {
         int rawMaxFireworks = player.fireworks.getMaxFireworksAppliedPossible();
         if (!player.isGliding && !player.canGlide()) {
             int cap = player.uncertaintyHandler.lastGlidingChange.hasOccurredSince(4) ? 2 : 1;
             return Math.min(cap, rawMaxFireworks);
         }
-        return rawMaxFireworks;
+        return Math.min(rawMaxFireworks, MAX_SIMULATED_FIREWORKS);
     }
 
     static Set<VectorData> withFireworkBoosts(GrimPlayer player, Set<VectorData> possibleVectors) {
@@ -104,11 +107,11 @@ public class PredictionEngineElytra extends PredictionEngine {
         Vector3dm[] looks = {ReachUtils.getLook(player, player.yaw, player.pitch), ReachUtils.getLook(player, player.lastYaw, player.lastPitch)};
         Set<VectorData> expanded = new HashSet<>(possibleVectors);
         for (VectorData base : possibleVectors) {
-            for (int n = 1; n <= maxRockets; n++) {
-                for (Vector3dm look : looks) {
-                    Vector3dm boosted = base.vector.clone();
-                    for (int i = 0; i < n; i++) applyFireworkBoost(boosted, look);
-                    expanded.add(base.returnNewModified(boosted, VectorData.VectorType.Firework));
+            for (Vector3dm look : looks) {
+                Vector3dm boosted = base.vector.clone();
+                for (int n = 1; n <= maxRockets; n++) {
+                    applyFireworkBoost(boosted, look);
+                    expanded.add(base.returnNewModified(boosted.clone(), VectorData.VectorType.Firework));
                 }
             }
         }
@@ -131,13 +134,11 @@ public class PredictionEngineElytra extends PredictionEngine {
             for (VectorData data : possibleVectors) {
                 addElytraResult(results, player, data, data.vector.clone(), currentLook, VectorData.VectorType.InputResult);
                 if (hasFireworks) {
-                    for (int numRockets = 1; numRockets <= maxFireworks; numRockets++) {
-                        for (Vector3dm fireworkLook : fireworkLooks) {
-                            Vector3dm boosted = data.vector.clone();
-                            for (int i = 0; i < numRockets; i++) {
-                                applyFireworkBoost(boosted, fireworkLook);
-                            }
-                            addElytraResult(results, player, data, boosted, currentLook, VectorData.VectorType.Firework);
+                    for (Vector3dm fireworkLook : fireworkLooks) {
+                        Vector3dm boosted = data.vector.clone();
+                        for (int numRockets = 1; numRockets <= maxFireworks; numRockets++) {
+                            applyFireworkBoost(boosted, fireworkLook);
+                            addElytraResult(results, player, data, boosted.clone(), currentLook, VectorData.VectorType.Firework);
                         }
                     }
                 }

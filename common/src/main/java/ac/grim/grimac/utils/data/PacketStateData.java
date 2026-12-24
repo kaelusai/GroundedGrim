@@ -2,6 +2,7 @@ package ac.grim.grimac.utils.data;
 
 import com.github.retrooper.packetevents.protocol.item.type.ItemType;
 import com.github.retrooper.packetevents.protocol.player.InteractionHand;
+import com.github.retrooper.packetevents.protocol.world.dimension.DimensionType;
 import com.github.retrooper.packetevents.util.Vector3d;
 import lombok.Getter;
 import org.jetbrains.annotations.Nullable;
@@ -45,6 +46,9 @@ public class PacketStateData {
     private volatile int slowedByUsingItemSlot = Integer.MIN_VALUE;
     public boolean sendingBundlePacket;
     public boolean showsDeathScreen = true;
+    // Send-side world state updated synchronously on JOIN_GAME/RESPAWN to avoid double-RESPAWN lag races
+    public @Nullable String serverWorldName;
+    public @Nullable DimensionType serverDimensionType;
 
     // If true, the player's rotation was forced to the horse's rotation only on 1.13-
     public boolean horseInteractCausedForcedRotation = false;
