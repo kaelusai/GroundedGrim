@@ -15,6 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * This is responsible for lag compensation of the player's inventory
@@ -100,12 +101,14 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
     /**
      * Checks that the specified slot is in sync with the server's and resyncs if needed.
      * @param slot the slot to check
+     * @param pendingRefresh shared by the current scan, or null until its first mismatch
+     * @return the refresh marker for the remaining slots in this scan
      */
-    private void checkThatBukkitIsSynced(int slot) {
+    private AtomicBoolean checkThatBukkitIsSynced(int slot, AtomicBoolean pendingRefresh) {
         // The player isn't fully logged in yet, don't bother checking
-        if (player.platformPlayer == null) return;
+        if (player.platformPlayer == null) return pendingRefresh;
         // We aren't tracking the player's inventory, so don't bother
-        if (!player.inventory.isPacketInventoryActive) return;
+        if (!player.inventory.isPacketInventoryActive) return pendingRefresh;
 
         // Bukkit uses different slot ID's to vanilla
         int bukkitSlot = getBukkitSlot(slot); // 8 -> 39, should be 36
@@ -115,11 +118,22 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
             ItemStack serverside = player.platformPlayer.getInventory().getStackForSync(bukkitSlot, slot, existing);
 
             if (existing.getType() != serverside.getType() || existing.getAmount() != serverside.getAmount()) {
-                GrimAPI.INSTANCE.getScheduler().getEntityScheduler().execute(player.platformPlayer, GrimAPI.INSTANCE.getGrimPlugin(),
-                        () -> player.platformPlayer.updateInventory(), null, 0);
+                if (pendingRefresh == null) {
+                    pendingRefresh = new AtomicBoolean();
+                }
+                if (pendingRefresh.compareAndSet(false, true)) {
+                    AtomicBoolean pending = pendingRefresh;
+                    GrimAPI.INSTANCE.getScheduler().getEntityScheduler().execute(player.platformPlayer, GrimAPI.INSTANCE.getGrimPlugin(),
+                            () -> {
+                                // A mismatch found after the refresh starts may need a new snapshot.
+                                pending.set(false);
+                                player.platformPlayer.updateInventory();
+                            }, null, 0);
+                }
                 setItem(slot, serverside);
             }
         }
+        return pendingRefresh;
     }
 
     // Taken from https://www.spigotmc.org/threads/mapping-protocol-to-bukkit-slots.577724/
@@ -154,11 +168,13 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
 
         // Loop all slot changes the client has predicted and check that the server has accepted them
         int tickID = GrimAPI.INSTANCE.getTickManager().currentTick;
+        // Only share a pending full refresh within this player's current scan.
+        AtomicBoolean pendingRefresh = null;
         for (Iterator<Map.Entry<Integer, Integer>> it = pendingFinalizedSlot.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<Integer, Integer> entry = it.next();
             // If x ticks have passed, check the slot is equal to the server slot and remove
             if (entry.getValue() <= tickID) {
-                checkThatBukkitIsSynced(entry.getKey());
+                pendingRefresh = checkThatBukkitIsSynced(entry.getKey(), pendingRefresh);
                 it.remove();
             }
         }
@@ -185,7 +201,7 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
             int slotToCheck = (tickID / 5) % getSize();
             // If both these things are true, there is nothing that should be broken.
             if (!pendingFinalizedSlot.containsKey(slotToCheck) && !serverIsCurrentlyProcessingThesePredictions.containsKey(slotToCheck)) {
-                checkThatBukkitIsSynced(slotToCheck);
+                checkThatBukkitIsSynced(slotToCheck, pendingRefresh);
             }
         }
     }
