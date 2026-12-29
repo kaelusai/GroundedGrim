@@ -200,6 +200,8 @@ public class GrimPlayer implements GrimUser {
     public double fallDistance;
     public @NotNull SimpleCollisionBox boundingBox = GetBoundingBox.getBoundingBoxFromPosAndSizeRaw(x, y, z, 0.6f, 1.8f);
     public @NotNull Pose pose = Pose.STANDING;
+    public @Nullable SimpleCollisionBox prePoseBoundingBox;
+    public @NotNull Pose prePose = Pose.STANDING;
     public @NotNull Pose lastPose = Pose.STANDING;
     // Determining slow movement has to be done before pose is updated
     public boolean isSlowMovement;

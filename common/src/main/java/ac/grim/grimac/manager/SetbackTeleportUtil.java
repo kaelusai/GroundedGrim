@@ -7,6 +7,7 @@ import ac.grim.grimac.checks.GrimProcessor;
 import ac.grim.grimac.checks.impl.badpackets.BadPacketsN;
 import ac.grim.grimac.checks.impl.misc.PacketLogger;
 import ac.grim.grimac.checks.impl.movement.NoSlow;
+import ac.grim.grimac.checks.impl.prediction.Phase;
 import ac.grim.grimac.checks.type.PostPredictionListener;
 import ac.grim.grimac.platform.api.entity.GrimEntity;
 import ac.grim.grimac.player.GrimPlayer;
@@ -15,8 +16,10 @@ import ac.grim.grimac.predictionengine.predictions.PredictionEngineNormal;
 import ac.grim.grimac.predictionengine.predictions.PredictionEngineWater;
 import ac.grim.grimac.utils.anticheat.update.PredictionComplete;
 import ac.grim.grimac.utils.chunks.Column;
+import ac.grim.grimac.utils.collisions.CollisionData;
 import ac.grim.grimac.utils.collisions.datatypes.SimpleCollisionBox;
 import ac.grim.grimac.utils.data.*;
+import ac.grim.grimac.utils.enums.Pose;
 import ac.grim.grimac.utils.math.GrimMath;
 import ac.grim.grimac.utils.math.Location;
 import ac.grim.grimac.utils.math.Vector3dm;
@@ -30,7 +33,9 @@ import com.github.retrooper.packetevents.manager.server.ServerVersion;
 import com.github.retrooper.packetevents.protocol.player.ClientVersion;
 import com.github.retrooper.packetevents.protocol.player.GameMode;
 import com.github.retrooper.packetevents.protocol.teleport.RelativeFlag;
+import com.github.retrooper.packetevents.protocol.world.states.WrappedBlockState;
 import com.github.retrooper.packetevents.util.Vector3d;
+import com.github.retrooper.packetevents.util.Vector3i;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientClientTickEnd;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerPosition;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerAttachEntity;
@@ -62,7 +67,7 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
     // A teleport is used to end the loading screen.  Some cheats pretend to never end the loading screen
     // in an attempt to disable the anticheat.  Be careful.
     // We fix this by blocking serverbound movements until the player is out of the loading screen.
-    public boolean hasAcceptedSpawnTeleport = false;
+    public volatile boolean hasAcceptedSpawnTeleport = false;
     // Was there a ghost block that forces us to block offsets until the player accepts their teleport?
     public boolean blockOffsets = false;
     public SetbackPosWithVector lastKnownGoodPosition;
@@ -112,8 +117,10 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
             if (!blockOffsets) {
                 double offset = predictionComplete.getOffset();
                 boolean noSlowDirty = noSlow != null && noSlow.wasDirtyLastTick();
+                Phase phase = player.checkManager != null ? player.checkManager.get(Phase.class) : null;
+                boolean phaseDirty = phase != null && phase.wasDirtyLastTick();
 
-                if (offset < safePositionThreshold && !noSlowDirty) {
+                if (offset < safePositionThreshold && !noSlowDirty && !phaseDirty) {
                     lastKnownGoodPosition = new SetbackPosWithVector(
                         new Vector3d(player.x, player.y, player.z), afterTickFriction);
                     lastSafeSnapshot = PreSetbackSnapshot.capture(player);
@@ -130,6 +137,49 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
     @Override
     public void onReload(ac.grim.grimac.api.config.ConfigManager config) {
         safePositionThreshold = config.getDoubleElse("Simulation.threshold", 0.001);
+    }
+
+    public void revertSafePositionTo(double x, double y, double z) {
+        this.lastKnownGoodPosition = new SetbackPosWithVector(new Vector3d(x, y, z), new Vector3dm());
+        this.lastSafeSnapshot = null;
+    }
+
+    public void revertSafePositionIfInsideBlock(Vector3i blockPos, WrappedBlockState state,
+                                                double fallbackX, double fallbackY, double fallbackZ) {
+        if (lastKnownGoodPosition == null) return;
+        Vector3d pos = lastKnownGoodPosition.getPos();
+        Pose safePose = lastSafeSnapshot != null && lastSafeSnapshot.pose() != null
+                ? lastSafeSnapshot.pose() : player.pose;
+        float width = Math.max(safePose.width, player.pose.width);
+        float height = Math.max(safePose.height, player.pose.height);
+        SimpleCollisionBox safeBB = GetBoundingBox.getBoundingBoxFromPosAndSize(player, pos.getX(), pos.getY(), pos.getZ(), width, height);
+        final double lastY = player.lastY;
+        player.lastY = pos.getY();
+        boolean collides;
+        try {
+            collides = CollisionData.getData(state.getType())
+                    .getMovementCollisionBox(player, player.getClientVersion(), state, blockPos.getX(), blockPos.getY(), blockPos.getZ())
+                    .isIntersected(safeBB);
+        } finally {
+            player.lastY = lastY;
+        }
+        if (collides) {
+            revertSafePositionTo(fallbackX, fallbackY, fallbackZ);
+        }
+    }
+
+    public boolean executeBlockRevertResync(double x, double y, double z) {
+        if (player.gamemode == GameMode.SPECTATOR || player.disableGrim || player.inVehicle()) {
+            return false;
+        }
+        if (requiredSetBack == null) return false;
+        if (player.platformPlayer != null && player.noSetbackPermission) return false;
+        if (isPendingSetback() && requiredSetBack.isPlugin()) return false;
+
+        revertSafePositionTo(x, y, z);
+        // Override pending non-plugin Grim setbacks so a player cannot trigger a Simulation setback past a reverted wall.
+        blockMovementsUntilResync(false, true, true);
+        return true;
     }
 
     public void executeForceResync() {
@@ -211,10 +261,14 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
     }
 
     private void blockMovementsUntilResync(boolean simulateNextTickPosition, boolean isResync) {
+        blockMovementsUntilResync(simulateNextTickPosition, isResync, false);
+    }
+
+    private void blockMovementsUntilResync(boolean simulateNextTickPosition, boolean isResync, boolean overrideGrimSetback) {
         if (requiredSetBack == null) return; // Hasn't spawned
         if (player.platformPlayer != null && player.noSetbackPermission)
             return; // The player has permission to cheat
-        if (isPendingSetback()) return; // Don't spam setbacks or clobber an in-flight plugin teleport
+        if (isPendingSetback() && (!overrideGrimSetback || requiredSetBack.isPlugin())) return; // Don't spam setbacks or clobber an in-flight plugin teleport
         requiredSetBack.setPlugin(false); // The player has illegal movement, block from vanilla ac override
 
 

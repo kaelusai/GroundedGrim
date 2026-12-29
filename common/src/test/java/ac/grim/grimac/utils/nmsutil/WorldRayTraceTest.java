@@ -287,7 +287,10 @@ class WorldRayTraceTest {
         opened.setOpen(true);
         CompensatedWorld world = player.compensatedWorld;
         setField(world, "player", player);
-        setField(world, "originalServerBlocks", new Long2ObjectOpenHashMap<>());
+        var trackerCtor = Class.forName("ac.grim.grimac.utils.latency.BlockPredictionTracker")
+                .getDeclaredConstructor(GrimPlayer.class, CompensatedWorld.class);
+        trackerCtor.setAccessible(true);
+        setField(world, "predictionTracker", trackerCtor.newInstance(player, world));
         BaseChunk chunk = mock(BaseChunk.class);
         when(chunk.get(any(ClientVersion.class), eq(0), eq(0), eq(0))).thenReturn(closed);
         when(world.getChunk(0, 0)).thenReturn(new Column(0, 0, new BaseChunk[]{chunk}, new long[1], 0));

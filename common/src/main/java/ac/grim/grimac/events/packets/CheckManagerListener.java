@@ -167,6 +167,9 @@ public class CheckManagerListener extends PacketListenerAbstract {
             player.z = lastZ;
             player.isSneaking = lastSneaking;
         }
+        if (player.compensatedWorld != null) {
+            player.compensatedWorld.clearDeferredConfirmationIfQueueEmpty();
+        }
     }
 
     public static void handleQueuedBreaks(@NotNull GrimPlayer player, boolean hasLook, float pitch, float yaw) {
