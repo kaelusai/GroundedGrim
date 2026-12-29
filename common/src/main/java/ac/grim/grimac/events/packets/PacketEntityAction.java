@@ -3,6 +3,7 @@ package ac.grim.grimac.events.packets;
 import ac.grim.grimac.GrimAPI;
 import ac.grim.grimac.checks.impl.elytra.ElytraAlreadyGliding;
 import ac.grim.grimac.checks.impl.elytra.ElytraN;
+import ac.grim.grimac.checks.impl.misc.PacketLogger;
 import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.utils.data.IntToObjectPair;
 import ac.grim.grimac.utils.data.SprintingState;
@@ -51,7 +52,11 @@ public class PacketEntityAction extends PacketListenerAbstract {
                 case STOP_SNEAKING -> player.isSneaking = false;
                 case START_FLYING_WITH_ELYTRA -> {
                     if (!SERVER_SUPPORTS_GLIDING) return;
-                    if (player.checkManager.get(ElytraN.class).onStartGliding(event)) return;
+                    boolean alreadyCancelled = event.isCancelled();
+                    if (player.checkManager.get(ElytraN.class).onStartGliding(event)) {
+                        if (!alreadyCancelled && event.isCancelled()) logCancelledPreVia(player, event);
+                        return;
+                    }
 
                     // Block elytra if player hasn't sent position data for 2+ ticks (1.21.2+ only)
                     // On 1.21.2+ threshold is 0.0002 so position is always sent during any movement
@@ -63,14 +68,19 @@ public class PacketEntityAction extends PacketListenerAbstract {
                             && !player.getSetbackTeleportUtil().shouldBlockMovement();
 
                     if (player.onGround || player.lastOnGround || noRecentPosition) {
-                        player.getSetbackTeleportUtil().executeNonSimulatingForceResync();
-                        player.resyncGlidingState();
                         event.setCancelled(true);
                         player.onPacketCancel();
+                        if (!alreadyCancelled) logCancelledPreVia(player, event);
+                        player.getSetbackTeleportUtil().executeNonSimulatingForceResync();
+                        player.resyncGlidingState();
                         return;
                     }
 
                     player.checkManager.get(ElytraAlreadyGliding.class).onStartGliding(event);
+                    if (!alreadyCancelled && event.isCancelled()) {
+                        logCancelledPreVia(player, event);
+                        return;
+                    }
 
                     // Starting fall flying is server sided on 1.14 and below
                     if (player.getClientVersion().isOlderThan(ClientVersion.V_1_15)) return;
@@ -82,10 +92,11 @@ public class PacketEntityAction extends PacketListenerAbstract {
                         player.pointThreeEstimator.updatePlayerGliding();
                     } else {
                         // A client is flying with a ghost elytra, resync
-                        player.getSetbackTeleportUtil().executeNonSimulatingForceResync();
-                        player.resyncGlidingState();
                         event.setCancelled(true);
                         player.onPacketCancel();
+                        if (!alreadyCancelled) logCancelledPreVia(player, event);
+                        player.getSetbackTeleportUtil().executeNonSimulatingForceResync();
+                        player.resyncGlidingState();
                     }
                 }
                 case START_JUMPING_WITH_HORSE -> {
@@ -96,6 +107,14 @@ public class PacketEntityAction extends PacketListenerAbstract {
                     }
                 }
             }
+        }
+    }
+
+    private static void logCancelledPreVia(GrimPlayer player, PacketReceiveEvent event) {
+        if (player.checkManager == null) return;
+        PacketLogger logger = player.checkManager.getPacketLogger();
+        if (logger != null && logger.isActive()) {
+            logger.onCancelledPacketReceive(event);
         }
     }
 }
