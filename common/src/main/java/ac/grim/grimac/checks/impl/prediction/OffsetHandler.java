@@ -109,13 +109,20 @@ public class OffsetHandler extends Check implements PostPredictionListener {
                     flags.incrementAndGet();
                     predictionComplete.setIdentifier(flagId);
 
+                    double microHopLimit = player.getMovementThreshold() >= 0.03
+                            && player.uncertaintyHandler.wasZeroPointThreeVertically ? 0.02 : 0.04;
                     boolean upwardMicroHop = immediateSetbackThreshold != Double.MAX_VALUE
-                            && offset >= 0.05
+                            && offset >= microHopLimit
                             && player.actualMovement.getY() > 0
-                            && player.uncertaintyHandler.offsetY >= 0.05
+                            && player.uncertaintyHandler.offsetY >= microHopLimit
                             && !player.exemptOnGround()
                             && !player.wasTouchingWater
+                            && !(player.uncertaintyHandler.lastTouchingWater != null && player.uncertaintyHandler.lastTouchingWater.hasOccurredSince(2))
                             && !player.wasTouchingLava
+                            && !player.isInPowderSnow
+                            && !player.wasInPowderSnow
+                            && !player.uncertaintyHandler.isSteppingNearBubbleColumn
+                            && !player.uncertaintyHandler.isSteppingNearScaffolding
                             && !player.isClimbing
                             && !player.isGliding
                             && !player.wasGliding
