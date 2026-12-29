@@ -55,6 +55,7 @@ import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientUs
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectMaps;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap;
 import lombok.Getter;
@@ -100,7 +101,9 @@ public class CompensatedWorld implements PacketWorld {
 
     public CompensatedWorld(@NotNull GrimPlayer player) {
         this.player = player;
-        this.chunks = new Long2ObjectOpenHashMap<>(81, 0.5f);
+        // Already acknowledged latency tasks can run inline on the caller's thread.
+        // Keep lookups and structural changes on one monitor per player.
+        this.chunks = Long2ObjectMaps.synchronize(new Long2ObjectOpenHashMap<>(81, 0.5f));
         this.noNegativeBlocks = player.getClientVersion().isOlderThanOrEquals(ClientVersion.V_1_16_4);
     }
 
@@ -739,6 +742,14 @@ public class CompensatedWorld implements PacketWorld {
         }
 
         return false;
+    }
+
+    public void clearChunks() {
+        // A column inserted between release and clear would lose its shared references.
+        synchronized (chunks) {
+            ChunkSectionCache.releaseSharedSections(this);
+            chunks.clear();
+        }
     }
 
     public void addToCache(Column chunk, int chunkX, int chunkZ, TileEntity[] tileEntities) {
