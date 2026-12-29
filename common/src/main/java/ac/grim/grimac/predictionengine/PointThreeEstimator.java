@@ -248,14 +248,16 @@ public class PointThreeEstimator {
         SimpleCollisionBox oldBB = player.boundingBox;
 
         headHitter = false;
-        // Can we trust the pose height?
-        for (float sizes : (player.skippedTickInActualMovement ? new float[]{0.6f, 1.5f, 1.8f} : new float[]{player.pose.height})) {
-            // Try to limit collisions to be as small as possible, for maximum performance
-            player.boundingBox = GetBoundingBox.getBoundingBoxFromPosAndSize(player, player.x, player.y + (sizes - 0.01f), player.z, 0.6f, 0.01f);
-            headHitter = headHitter || Collisions.collide(player, 0, movementThreshold, 0).getY() != movementThreshold;
+        try {
+            // Can we trust the pose height?
+            for (float sizes : (player.skippedTickInActualMovement ? new float[]{0.6f, 1.5f, 1.8f} : new float[]{player.pose.height})) {
+                // Try to limit collisions to be as small as possible, for maximum performance
+                player.boundingBox = GetBoundingBox.getBoundingBoxFromPosAndSize(player, player.x, player.y + (sizes - 0.01f), player.z, 0.6f, 0.01f);
+                headHitter = headHitter || Collisions.collide(player, 0, movementThreshold, 0).getY() != movementThreshold;
+            }
+        } finally {
+            player.boundingBox = oldBB;
         }
-
-        player.boundingBox = oldBB;
 
         checkNearbyBlocks(pointThreeBox);
 
@@ -358,11 +360,14 @@ public class PointThreeEstimator {
         SimpleCollisionBox playerBox = player.boundingBox;
         double threshold = player.getMovementThreshold();
         player.boundingBox = player.boundingBox.copy().expand(threshold, 0, threshold).offset(0, threshold, 0);
-        // 0.16 magic value -> 0.03 plus gravity, plus some additional lenience
-        double searchDistance = -0.2 + Math.min(0, y);
-        Vector3dm collisionResult = Collisions.collide(player, 0, searchDistance, 0);
-        player.boundingBox = playerBox;
-        return collisionResult.getY() != searchDistance;
+        try {
+            // 0.16 magic value -> 0.03 plus gravity, plus some additional lenience
+            double searchDistance = -0.2 + Math.min(0, y);
+            Vector3dm collisionResult = Collisions.collide(player, 0, searchDistance, 0);
+            return collisionResult.getY() != searchDistance;
+        } finally {
+            player.boundingBox = playerBox;
+        }
     }
 
     // This method can be improved by using the actual movement to see if 0.03 was feasible...

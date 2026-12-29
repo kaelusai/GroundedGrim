@@ -57,6 +57,7 @@ import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientUs
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectMaps;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap;
 import lombok.Getter;
@@ -99,11 +100,16 @@ public class CompensatedWorld implements PacketWorld {
     public boolean isRaining = false;
 
     private final boolean noNegativeBlocks;
+    private volatile boolean closed = false;
 
     public CompensatedWorld(@NotNull GrimPlayer player) {
         this.player = player;
-        this.chunks = new Long2ObjectOpenHashMap<>(81, 0.5f);
+        this.chunks = Long2ObjectMaps.synchronize(new Long2ObjectOpenHashMap<>(81, 0.5f));
         this.noNegativeBlocks = player.getClientVersion().isOlderThanOrEquals(ClientVersion.V_1_16_4);
+    }
+
+    public boolean isClosed() {
+        return closed;
     }
 
     public void recordBlockBreakStart(Vector3i position) {
@@ -382,13 +388,12 @@ public class CompensatedWorld implements PacketWorld {
 
             if (chunk == null) {
                 chunk = create();
-                column.chunks()[sectionIndex] = chunk;
-                column.sectionKeys()[sectionIndex] = 0L;
 
-                // Sets entire chunk to air
-                // This glitch/feature occurs due to the palette size being 0 when we first create a chunk section
-                // Meaning that all blocks in the chunk will refer to palette #0, which we are setting to air
+                // Sets entire chunk to air before publishing to column.chunks() so concurrent readers
+                // never observe an uninitialized palette.
                 chunk.set(0, 0, 0, 0);
+                column.sectionKeys()[sectionIndex] = 0L;
+                column.chunks()[sectionIndex] = chunk;
             }
 
             WrappedBlockState previousState = chunk.get(blockVersion, x & 0xF, offsetY & 0xF, z & 0xF);
@@ -413,8 +418,12 @@ public class CompensatedWorld implements PacketWorld {
                 }
                 // Copy-on-write: never mutate a shared section in place
                 chunk = ChunkSectionCache.detachSectionForWrite(column, sectionIndex, chunk);
+                if (chunk == null) return;
                 chunk = ChunkSectionCache.ensureStorageCapacity(chunk);
-                column.chunks()[sectionIndex] = chunk;
+                synchronized (column) {
+                    if (column.chunks()[sectionIndex] == null) return;
+                    column.chunks()[sectionIndex] = chunk;
+                }
                 chunk.set(x & 0xF, offsetY & 0xF, z & 0xF, combinedID);
                 player.compensatedGeysers.updateBlock(x, y, z, previousState, newState, minHeight);
 
@@ -757,10 +766,48 @@ public class CompensatedWorld implements PacketWorld {
         return false;
     }
 
+    public void clearChunks() {
+        clearChunksInternal(false);
+    }
+
+    public void closeAndClearChunks() {
+        clearChunksInternal(true);
+    }
+
+    private void clearChunksInternal(boolean markClosed) {
+        Column[] snapshot;
+        synchronized (chunks) {
+            if (markClosed) {
+                closed = true;
+            }
+            snapshot = chunks.values().toArray(new Column[0]);
+            chunks.clear();
+        }
+        for (Column column : snapshot) {
+            if (column != null) ChunkSectionCache.releaseColumnSections(column);
+        }
+    }
+
     public void addToCache(Column chunk, int chunkX, int chunkZ, TileEntity[] tileEntities) {
         long chunkPosition = chunkPositionToLong(chunkX, chunkZ);
         player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get(), () -> {
-            Column previous = chunks.put(chunkPosition, ChunkSectionCache.shareColumnSections(chunk));
+            if (closed) return;
+            Column shared = ChunkSectionCache.shareColumnSections(chunk);
+            Column previous;
+            boolean rejected;
+            synchronized (chunks) {
+                if (closed) {
+                    rejected = true;
+                    previous = null;
+                } else {
+                    rejected = false;
+                    previous = chunks.put(chunkPosition, shared);
+                }
+            }
+            if (rejected) {
+                ChunkSectionCache.releaseColumnSections(shared);
+                return;
+            }
             if (previous != null) ChunkSectionCache.releaseColumnSections(previous);
             player.compensatedGeysers.addChunkToCache(chunk, tileEntities, minHeight);
         });

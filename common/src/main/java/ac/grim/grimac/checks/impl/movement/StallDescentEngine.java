@@ -3,6 +3,7 @@ package ac.grim.grimac.checks.impl.movement;
 import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.utils.chunks.Column;
 import ac.grim.grimac.utils.collisions.datatypes.SimpleCollisionBox;
+import ac.grim.grimac.utils.nmsutil.CollisionBounds;
 import ac.grim.grimac.utils.nmsutil.Collisions;
 import ac.grim.grimac.utils.nmsutil.GetBoundingBox;
 import ac.grim.grimac.utils.nmsutil.Materials;
@@ -99,6 +100,9 @@ public final class StallDescentEngine {
     }
 
     public static boolean hasAcknowledgedChunks(GrimPlayer player, SimpleCollisionBox box) {
+        if (!CollisionBounds.isWithinLimits(player, box, true)) {
+            return false;
+        }
         int minChunkX = (int) Math.floor(box.minX - SimpleCollisionBox.COLLISION_EPSILON) >> 4;
         int maxChunkX = (int) Math.floor(box.maxX + SimpleCollisionBox.COLLISION_EPSILON) >> 4;
         int minChunkZ = (int) Math.floor(box.minZ - SimpleCollisionBox.COLLISION_EPSILON) >> 4;

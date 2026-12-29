@@ -124,7 +124,7 @@ public class PredictionEngineNormal extends PredictionEngine {
         // Force 1.13.2 and below players to have something to collide with horizontally to climb
         if (player.lastWasClimbing == 0 && (player.pointThreeEstimator.isNearClimbable() || player.isClimbing) && (player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_14)
                 || !Collisions.isEmpty(player, player.boundingBox.copy().expand(
-                player.clientVelocity.getX(), 0, player.clientVelocity.getZ()).expand(0.5, -SimpleCollisionBox.COLLISION_EPSILON, 0.5))) || walkingOnPowderSnow) {
+                GrimMath.clamp(player.clientVelocity.getX(), -16.0, 16.0), 0, GrimMath.clamp(player.clientVelocity.getZ(), -16.0, 16.0)).expand(0.5, -SimpleCollisionBox.COLLISION_EPSILON, 0.5))) || walkingOnPowderSnow) {
             Vector3dm ladderVelocity = player.clientVelocity.clone().setY(0.2);
             staticVectorEndOfTick(player, ladderVelocity, slowFallingY(player, player.clientVelocity.getY()));
             player.lastWasClimbing = ladderVelocity.getY();

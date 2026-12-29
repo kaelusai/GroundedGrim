@@ -66,15 +66,17 @@ public final class Collisions {
     public static boolean slowCouldPointThreeHitGround(GrimPlayer player, double x, double y, double z) {
         SimpleCollisionBox oldBB = player.boundingBox;
         player.boundingBox = GetBoundingBox.getBoundingBoxFromPosAndSize(player, x, y, z, 0.6f, 0.06f);
+        try {
+            double movementThreshold = player.getMovementThreshold();
+            double posXZ = collide(player, movementThreshold, -movementThreshold, movementThreshold).getY();
+            double negXNegZ = collide(player, -movementThreshold, -movementThreshold, -movementThreshold).getY();
+            double posXNegZ = collide(player, movementThreshold, -movementThreshold, -movementThreshold).getY();
+            double posZNegX = collide(player, -movementThreshold, -movementThreshold, movementThreshold).getY();
 
-        double movementThreshold = player.getMovementThreshold();
-        double posXZ = collide(player, movementThreshold, -movementThreshold, movementThreshold).getY();
-        double negXNegZ = collide(player, -movementThreshold, -movementThreshold, -movementThreshold).getY();
-        double posXNegZ = collide(player, movementThreshold, -movementThreshold, -movementThreshold).getY();
-        double posZNegX = collide(player, -movementThreshold, -movementThreshold, movementThreshold).getY();
-
-        player.boundingBox = oldBB;
-        return negXNegZ != -movementThreshold || posXNegZ != -movementThreshold || posXZ != -movementThreshold || posZNegX != -movementThreshold;
+            return negXNegZ != -movementThreshold || posXNegZ != -movementThreshold || posXZ != -movementThreshold || posZNegX != -movementThreshold;
+        } finally {
+            player.boundingBox = oldBB;
+        }
     }
 
     // Call this when there isn't uncertainty on the Y axis
@@ -273,29 +275,26 @@ public final class Collisions {
     // This is mostly taken from Tuinity collisions
     public static boolean getCollisionBoxes(GrimPlayer player, SimpleCollisionBox wantedBB, List<SimpleCollisionBox> listOfBlocks, boolean onlyCheckCollide) {
         SimpleCollisionBox expandedBB = wantedBB.copy();
+        CollisionBounds.ScanBounds bounds = CollisionBounds.resolve(player, expandedBB, true);
 
         boolean collided = addWorldBorder(player, wantedBB, listOfBlocks, onlyCheckCollide);
         if (onlyCheckCollide && collided) return true;
+        if (bounds == null) return false;
 
-        int minBlockX = (int) Math.floor(expandedBB.minX - COLLISION_EPSILON) - 1;
-        int maxBlockX = (int) Math.floor(expandedBB.maxX + COLLISION_EPSILON) + 1;
-        int minBlockY = (int) Math.floor(expandedBB.minY - COLLISION_EPSILON) - 1;
-        int maxBlockY = (int) Math.floor(expandedBB.maxY + COLLISION_EPSILON) + 1;
-        int minBlockZ = (int) Math.floor(expandedBB.minZ - COLLISION_EPSILON) - 1;
-        int maxBlockZ = (int) Math.floor(expandedBB.maxZ + COLLISION_EPSILON) + 1;
+        int minBlockX = bounds.minBlockX();
+        int maxBlockX = bounds.maxBlockX();
+        int minBlockY = bounds.minBlockY();
+        int maxBlockY = bounds.maxBlockY();
+        int minBlockZ = bounds.minBlockZ();
+        int maxBlockZ = bounds.maxBlockZ();
 
-        final int minSection = player.compensatedWorld.getMinHeight() >> 4;
-        final int minBlock = minSection << 4;
-        final int maxBlock = player.compensatedWorld.getMaxHeight() - 1;
-
-        int minChunkX = minBlockX >> 4;
-        int maxChunkX = maxBlockX >> 4;
-
-        int minChunkZ = minBlockZ >> 4;
-        int maxChunkZ = maxBlockZ >> 4;
-
-        int minYIterate = Math.max(minBlock, minBlockY);
-        int maxYIterate = Math.min(maxBlock, maxBlockY);
+        int minSection = bounds.minSection();
+        int minChunkX = bounds.minChunkX();
+        int maxChunkX = bounds.maxChunkX();
+        int minChunkZ = bounds.minChunkZ();
+        int maxChunkZ = bounds.maxChunkZ();
+        int minYIterate = bounds.minYIterate();
+        int maxYIterate = bounds.maxYIterate();
 
         for (int currChunkZ = minChunkZ; currChunkZ <= maxChunkZ; ++currChunkZ) {
             int minZ = currChunkZ == minChunkZ ? minBlockZ & 15 : 0; // coordinate in chunk
@@ -315,6 +314,10 @@ public final class Collisions {
 
                 for (int y = minYIterate; y <= maxYIterate; ++y) {
                     int sectionIndex = (y >> 4) - minSection;
+                    if (sectionIndex < 0 || sectionIndex >= sections.length) {
+                        y = (y & ~15) + 15;
+                        continue;
+                    }
 
                     BaseChunk section = sections[sectionIndex];
 
@@ -819,25 +822,21 @@ public final class Collisions {
 
     // Thanks Tuinity
     public static boolean hasMaterial(GrimPlayer player, SimpleCollisionBox checkBox, @NotNull BlockAndPositionPredicate searchingFor) {
-        int minBlockX = (int) Math.floor(checkBox.minX);
-        int maxBlockX = (int) Math.floor(checkBox.maxX);
-        int minBlockY = (int) Math.floor(checkBox.minY);
-        int maxBlockY = (int) Math.floor(checkBox.maxY);
-        int minBlockZ = (int) Math.floor(checkBox.minZ);
-        int maxBlockZ = (int) Math.floor(checkBox.maxZ);
+        CollisionBounds.ScanBounds bounds = CollisionBounds.resolve(player, checkBox, false);
+        if (bounds == null) return false;
 
-        final int minSection = player.compensatedWorld.getMinHeight() >> 4;
-        final int minBlock = minSection << 4;
-        final int maxBlock = player.compensatedWorld.getMaxHeight() - 1;
+        int minBlockX = bounds.minBlockX();
+        int maxBlockX = bounds.maxBlockX();
+        int minBlockZ = bounds.minBlockZ();
+        int maxBlockZ = bounds.maxBlockZ();
 
-        int minChunkX = minBlockX >> 4;
-        int maxChunkX = maxBlockX >> 4;
-
-        int minChunkZ = minBlockZ >> 4;
-        int maxChunkZ = maxBlockZ >> 4;
-
-        int minYIterate = Math.max(minBlock, minBlockY);
-        int maxYIterate = Math.min(maxBlock, maxBlockY);
+        int minSection = bounds.minSection();
+        int minChunkX = bounds.minChunkX();
+        int maxChunkX = bounds.maxChunkX();
+        int minChunkZ = bounds.minChunkZ();
+        int maxChunkZ = bounds.maxChunkZ();
+        int minYIterate = bounds.minYIterate();
+        int maxYIterate = bounds.maxYIterate();
 
         for (int currChunkZ = minChunkZ; currChunkZ <= maxChunkZ; ++currChunkZ) {
             int minZ = currChunkZ == minChunkZ ? minBlockZ & 15 : 0; // coordinate in chunk
@@ -856,7 +855,12 @@ public final class Collisions {
                 BaseChunk[] sections = chunk.chunks();
 
                 for (int y = minYIterate; y <= maxYIterate; ++y) {
-                    BaseChunk section = sections[(y >> 4) - minSection];
+                    int sectionIndex = (y >> 4) - minSection;
+                    if (sectionIndex < 0 || sectionIndex >= sections.length) {
+                        y = (y & ~15) + 15;
+                        continue;
+                    }
+                    BaseChunk section = sections[sectionIndex];
 
                     if (section == null || (IS_FOURTEEN && section.isEmpty())) { // Check for empty on 1.13+ servers
                         // empty
@@ -884,25 +888,23 @@ public final class Collisions {
 
     // Thanks Tuinity
     public static void forEachCollisionBox(@NotNull GrimPlayer player, @NotNull SimpleCollisionBox checkBox, @NotNull BlockAndPositionConsumer searchingFor) {
-        int minBlockX = (int) Math.floor(checkBox.minX - COLLISION_EPSILON) - 1;
-        int maxBlockX = (int) Math.floor(checkBox.maxX + COLLISION_EPSILON) + 1;
-        int minBlockY = (int) Math.floor(checkBox.minY - COLLISION_EPSILON) - 1;
-        int maxBlockY = (int) Math.floor(checkBox.maxY + COLLISION_EPSILON) + 1;
-        int minBlockZ = (int) Math.floor(checkBox.minZ - COLLISION_EPSILON) - 1;
-        int maxBlockZ = (int) Math.floor(checkBox.maxZ + COLLISION_EPSILON) + 1;
+        CollisionBounds.ScanBounds bounds = CollisionBounds.resolve(player, checkBox, true);
+        if (bounds == null) return;
 
-        final int minSection = player.compensatedWorld.getMinHeight() >> 4;
-        final int minBlock = minSection << 4;
-        final int maxBlock = player.compensatedWorld.getMaxHeight() - 1;
+        int minBlockX = bounds.minBlockX();
+        int maxBlockX = bounds.maxBlockX();
+        int minBlockY = bounds.minBlockY();
+        int maxBlockY = bounds.maxBlockY();
+        int minBlockZ = bounds.minBlockZ();
+        int maxBlockZ = bounds.maxBlockZ();
 
-        int minChunkX = minBlockX >> 4;
-        int maxChunkX = maxBlockX >> 4;
-
-        int minChunkZ = minBlockZ >> 4;
-        int maxChunkZ = maxBlockZ >> 4;
-
-        int minYIterate = Math.max(minBlock, minBlockY);
-        int maxYIterate = Math.min(maxBlock, maxBlockY);
+        int minSection = bounds.minSection();
+        int minChunkX = bounds.minChunkX();
+        int maxChunkX = bounds.maxChunkX();
+        int minChunkZ = bounds.minChunkZ();
+        int maxChunkZ = bounds.maxChunkZ();
+        int minYIterate = bounds.minYIterate();
+        int maxYIterate = bounds.maxYIterate();
 
         for (int currChunkZ = minChunkZ; currChunkZ <= maxChunkZ; ++currChunkZ) {
             int minZ = currChunkZ == minChunkZ ? minBlockZ & 15 : 0; // coordinate in chunk
@@ -921,7 +923,12 @@ public final class Collisions {
                 BaseChunk[] sections = chunk.chunks();
 
                 for (int y = minYIterate; y <= maxYIterate; ++y) {
-                    BaseChunk section = sections[(y >> 4) - minSection];
+                    int sectionIndex = (y >> 4) - minSection;
+                    if (sectionIndex < 0 || sectionIndex >= sections.length) {
+                        y = (y & ~15) + 15;
+                        continue;
+                    }
+                    BaseChunk section = sections[sectionIndex];
 
                     if (section == null || (IS_FOURTEEN && section.isEmpty())) { // Check for empty on 1.13+ servers
                         // empty

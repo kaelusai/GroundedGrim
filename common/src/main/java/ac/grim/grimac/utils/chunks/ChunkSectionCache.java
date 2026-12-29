@@ -314,12 +314,13 @@ public final class ChunkSectionCache {
         boolean share = ChunkSectionCache.isSharingEnabled();
 
         BaseChunk[] current = existing.chunks();
-        BaseChunk[] interned = new BaseChunk[incoming.length];
+        int limit = Math.min(current.length, incoming.length);
+        BaseChunk[] interned = new BaseChunk[limit];
 
         long[] keys = existing.sectionKeys();
-        long[] internedKeys = new long[incoming.length];
+        long[] internedKeys = new long[limit];
 
-        for (int i = 0; i < incoming.length; i++) {
+        for (int i = 0; i < limit; i++) {
             if (incoming[i] == null) continue;
             if (share) {
                 try {
@@ -338,11 +339,35 @@ public final class ChunkSectionCache {
             }
         }
 
-        for (int i = 0; i < current.length && i < incoming.length; i++) {
-            if (interned[i] == null) continue;
-            if (keys[i] != 0L) release(keys[i], current[i]);
-            current[i] = interned[i];
-            keys[i] = internedKeys[i];
+        long chunkPosition = CompensatedWorld.chunkPositionToLong(chunkX, chunkZ);
+        BaseChunk[] replacedSections = new BaseChunk[limit];
+        long[] replacedKeys = new long[limit];
+        boolean applied = false;
+
+        synchronized (world.chunks) {
+            if (!world.isClosed() && world.chunks.get(chunkPosition) == existing) {
+                synchronized (existing) {
+                    for (int i = 0; i < limit; i++) {
+                        if (interned[i] == null) continue;
+                        replacedSections[i] = current[i];
+                        replacedKeys[i] = keys[i];
+                        current[i] = interned[i];
+                        keys[i] = internedKeys[i];
+                    }
+                }
+                applied = true;
+            }
+        }
+
+        if (!applied) {
+            for (int i = 0; i < limit; i++) {
+                if (internedKeys[i] != 0L) release(internedKeys[i], interned[i]);
+            }
+            return;
+        }
+
+        for (int i = 0; i < limit; i++) {
+            if (replacedKeys[i] != 0L) release(replacedKeys[i], replacedSections[i]);
         }
     }
 
@@ -382,32 +407,72 @@ public final class ChunkSectionCache {
 
         if (sections == null || keys == null) return;
 
-        for (int i = 0; i < sections.length && i < keys.length; i++) {
-            if (keys[i] != 0L) {
-                release(keys[i], sections[i]);
-                keys[i] = 0L;
+        int len = Math.min(sections.length, keys.length);
+        long[] keysToRelease = null;
+        BaseChunk[] sectionsToRelease = null;
+        int count = 0;
+
+        synchronized (column) {
+            for (int i = 0; i < len; i++) {
+                long key = keys[i];
+                if (key != 0L) {
+                    if (keysToRelease == null) {
+                        keysToRelease = new long[len];
+                        sectionsToRelease = new BaseChunk[len];
+                    }
+                    keysToRelease[count] = key;
+                    sectionsToRelease[count] = sections[i];
+                    keys[i] = 0L;
+                    // Clear the section reference so a concurrent detach cannot mistake a released shared
+                    // section (such as canonical AIR) for a private writable section.
+                    sections[i] = null;
+                    count++;
+                }
             }
+        }
+
+        for (int i = 0; i < count; i++) {
+            release(keysToRelease[i], sectionsToRelease[i]);
         }
     }
 
     public static void releaseSharedSections(CompensatedWorld world) {
-        for (Column column : world.chunks.values()) {
+        Column[] snapshot;
+        synchronized (world.chunks) {
+            snapshot = world.chunks.values().toArray(new Column[0]);
+        }
+        for (Column column : snapshot) {
             if (column != null) releaseColumnSections(column);
         }
     }
 
     public static BaseChunk detachSectionForWrite(Column column, int sectionIndex, BaseChunk section) {
+        BaseChunk[] sections = column.chunks();
         long[] sectionKeys = column.sectionKeys();
 
-        if (sectionKeys[sectionIndex] == 0L) return section;
+        while (true) {
+            BaseChunk current;
+            long key;
+            synchronized (column) {
+                current = sections[sectionIndex];
+                if (current == null) return null;
+                key = sectionKeys[sectionIndex];
+                if (key == 0L) return current;
+            }
 
-        BaseChunk copy = ChunkSectionCache.copySection(section);
-        release(sectionKeys[sectionIndex], section);
+            BaseChunk copy = ChunkSectionCache.copySection(current);
+            synchronized (column) {
+                if (sections[sectionIndex] == current && sectionKeys[sectionIndex] == key) {
+                    sections[sectionIndex] = copy;
+                    sectionKeys[sectionIndex] = 0L;
+                } else {
+                    continue;
+                }
+            }
 
-        column.chunks()[sectionIndex] = copy;
-        sectionKeys[sectionIndex] = 0L;
-
-        return copy;
+            release(key, current);
+            return copy;
+        }
     }
 
     public static BaseChunk ensureStorageCapacity(BaseChunk section) {
