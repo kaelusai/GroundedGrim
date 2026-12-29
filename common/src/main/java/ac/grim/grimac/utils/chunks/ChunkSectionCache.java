@@ -391,8 +391,11 @@ public final class ChunkSectionCache {
     }
 
     public static void releaseSharedSections(CompensatedWorld world) {
-        for (Column column : world.chunks.values()) {
-            if (column != null) releaseColumnSections(column);
+        // The synchronized map does not hold its monitor for the lifetime of an iterator.
+        synchronized (world.chunks) {
+            for (Column column : world.chunks.values()) {
+                if (column != null) releaseColumnSections(column);
+            }
         }
     }
 
