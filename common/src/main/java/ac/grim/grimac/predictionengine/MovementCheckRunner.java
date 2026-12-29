@@ -114,6 +114,7 @@ public class MovementCheckRunner extends GrimProcessor {
     }
 
     private void handleTeleport(PositionUpdate update) {
+        player.prePoseBoundingBox = null;
         player.lastX = player.x;
         player.lastY = player.y;
         player.lastZ = player.z;
@@ -189,6 +190,7 @@ public class MovementCheckRunner extends GrimProcessor {
     }
 
     private void check(PositionUpdate update) {
+        player.prePoseBoundingBox = null;
         if (update.isTeleport()) {
             handleTeleport(update);
             return;
@@ -613,6 +615,8 @@ public class MovementCheckRunner extends GrimProcessor {
             PlayerBaseTick.doBaseTick(player);
             new MovementTickerPlayer(player).livingEntityAIStep();
             PlayerBaseTick.updatePowderSnow(player);
+            player.prePose = player.pose;
+            player.prePoseBoundingBox = player.boundingBox;
             PlayerBaseTick.updatePlayerPose(player);
         } else if (PacketEvents.getAPI().getServerManager().getVersion().isNewerThanOrEquals(ServerVersion.V_1_9) && player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_9)) {
             wasChecked = true;
@@ -709,6 +713,10 @@ public class MovementCheckRunner extends GrimProcessor {
 
         if (player.skippedTickInActualMovement || !wasChecked || hiddenBeforeKnockback)
             player.uncertaintyHandler.lastPointThree.reset();
+
+        if (wasChecked) {
+            player.compensatedWorld.onMovementTick();
+        }
 
         // We shouldn't attempt to send this prediction analysis into checks if we didn't predict anything
         player.checkManager.onPredictionFinish(new PredictionComplete(offset, update, wasChecked));

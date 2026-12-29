@@ -798,6 +798,9 @@ public final class Collisions {
         // 1.14-1.15 doesn't push with soul sand, the rest of the versions do
         if (mat == StateTypes.SOUL_SAND)
             return player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_16) || player.getClientVersion().isOlderThan(ClientVersion.V_1_14);
+        // Mud has a 14/16 collision box on 1.19+ but still suffocates, and older ViaBackwards clients remap it to a full solid block.
+        if (mat == StateTypes.MUD)
+            return true;
         // 1.13 and below exempt piston bases, while 1.14+ look to see if they are a full block or not
         if ((mat == StateTypes.PISTON || mat == StateTypes.STICKY_PISTON) && player.getClientVersion().isOlderThan(ClientVersion.V_1_14))
             return false;

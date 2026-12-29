@@ -7,10 +7,7 @@ import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.utils.change.BlockModification;
 import ac.grim.grimac.utils.chunks.ChunkSectionCache;
 import ac.grim.grimac.utils.chunks.Column;
-import ac.grim.grimac.utils.collisions.CollisionData;
 import ac.grim.grimac.utils.collisions.datatypes.SimpleCollisionBox;
-import ac.grim.grimac.utils.data.BlockPrediction;
-import ac.grim.grimac.utils.data.Pair;
 import ac.grim.grimac.utils.data.PistonData;
 import ac.grim.grimac.utils.data.ShulkerData;
 import ac.grim.grimac.utils.data.packetentity.PacketEntity;
@@ -48,27 +45,17 @@ import com.github.retrooper.packetevents.protocol.world.states.enums.West;
 import com.github.retrooper.packetevents.protocol.world.states.type.StateType;
 import com.github.retrooper.packetevents.protocol.world.states.type.StateTypes;
 import com.github.retrooper.packetevents.protocol.world.states.type.StateValue;
-import com.github.retrooper.packetevents.util.Vector3d;
 import com.github.retrooper.packetevents.util.Vector3i;
 import com.github.retrooper.packetevents.wrapper.PacketWrapper;
-import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerBlockPlacement;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerDigging;
-import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientUseItem;
-import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
-import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMaps;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap;
 import lombok.Getter;
 import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.HashSet;
-import java.util.Iterator;
-import java.util.LinkedList;
-import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 // Inspired by https://github.com/GeyserMC/Geyser/blob/master/connector/src/main/java/org/geysermc/connector/network/session/cache/ChunkCache.java
@@ -86,16 +73,7 @@ public class CompensatedWorld implements PacketWorld {
     @Getter
     private int maxHeight = 256;
 
-    // When the player changes the blocks, they track what the server thinks the blocks are
-    //
-    // Pair of the block position and the owning list TO the actual block
-    // The owning list is so that this info can be removed when the final list is processed
-    private final Long2ObjectOpenHashMap<BlockPrediction> originalServerBlocks = new Long2ObjectOpenHashMap<>();
-    // Blocks the client changed while placing or breaking blocks
-    private @NotNull List<@NotNull Vector3i> currentlyChangedBlocks = new LinkedList<>();
-    private final Int2ObjectMap<List<Vector3i>> serverIsCurrentlyProcessingThesePredictions = new Int2ObjectOpenHashMap<>();
-    private final Object2ObjectLinkedOpenHashMap<Pair<Vector3i, DiggingAction>, Vector3d> unackedActions = new Object2ObjectLinkedOpenHashMap<>();
-    private boolean isCurrentlyPredicting = false;
+    private final BlockPredictionTracker predictionTracker;
     private Vector3i blockBreakTarget;
     public boolean isRaining = false;
 
@@ -106,6 +84,7 @@ public class CompensatedWorld implements PacketWorld {
         this.player = player;
         this.chunks = Long2ObjectMaps.synchronize(new Long2ObjectOpenHashMap<>(81, 0.5f));
         this.noNegativeBlocks = player.getClientVersion().isOlderThanOrEquals(ClientVersion.V_1_16_4);
+        this.predictionTracker = new BlockPredictionTracker(player, this);
     }
 
     public boolean isClosed() {
@@ -126,75 +105,19 @@ public class CompensatedWorld implements PacketWorld {
     }
 
     public void startPredicting() {
-        if (player.getClientVersion().isOlderThanOrEquals(ClientVersion.V_1_18_2)) return; // No predictions
-        this.isCurrentlyPredicting = true;
+        predictionTracker.startPredicting();
     }
 
     public void handlePredictionConfirmation(int prediction) {
-        if (player.getClientVersion().isOlderThanOrEquals(ClientVersion.V_1_18_2)) return; // No predictions
-        // Nothing predicted and nothing waiting to be
-        if (serverIsCurrentlyProcessingThesePredictions.isEmpty() && player.placeUseItemPackets.isEmpty()) return;
-
-        // A place or use item is only replayed at the client's next movement packet or transaction, so the server can
-        // acknowledge it before we have predicted it. Look the predictions up once the client has this packet,
-        // by then anything it acknowledges has been replayed
-        player.sendTransaction();
-        player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get(), () -> {
-            for (Iterator<Int2ObjectMap.Entry<List<Vector3i>>> it = serverIsCurrentlyProcessingThesePredictions.int2ObjectEntrySet().iterator(); it.hasNext(); ) {
-                Map.Entry<Integer, List<Vector3i>> iter = it.next();
-                if (iter.getKey() <= prediction) {
-                    revertPredictions(iter.getValue());
-                    it.remove();
-                }
-            }
-        });
+        predictionTracker.handlePredictionConfirmation(prediction);
     }
 
     public void handleBlockBreakAck(@NotNull Vector3i blockPos, int blockState, DiggingAction action, boolean accepted) {
-        Pair<Vector3i, DiggingAction> key = new Pair<>(blockPos, action);
-        if (!accepted || action != DiggingAction.START_DIGGING || !unackedActions.containsKey(key)) {
-            player.sendTransaction(); // This packet actually matters
-            player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get(), () -> {
-                Vector3d playerPos = unackedActions.remove(key);
-                // No entry for clients outside 1.14.4 - 1.18.2, or when an earlier ack for the same block and action took it
-                if (playerPos == null) {
-                    revertBlock(blockPos, blockState);
-                } else {
-                    handleAck(blockPos, blockState, playerPos.getX(), playerPos.getY(), playerPos.getZ());
-                }
-            });
-        } else {
-            unackedActions.remove(key);
-        }
-
-        player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get(), () -> {
-            while (unackedActions.size() >= 50) {
-                this.unackedActions.removeFirst();
-            }
-        });
-    }
-
-    private void applyBlockChanges(@NotNull List<@NotNull Vector3i> toApplyBlocks) {
-        player.sendTransaction();
-        player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get(), () -> revertPredictions(toApplyBlocks));
-    }
-
-    private void revertPredictions(@NotNull List<@NotNull Vector3i> toApplyBlocks) {
-        toApplyBlocks.forEach(blockPos -> {
-            BlockPrediction predictionData = originalServerBlocks.get(blockPos.getSerializedPosition());
-
-            // We are the last to care about this prediction, remove it to stop memory leak
-            // Block changes are allowed to execute out of order, because it actually doesn't matter
-            if (predictionData != null && predictionData.getForBlockUpdate() == toApplyBlocks) {
-                originalServerBlocks.remove(blockPos.getSerializedPosition());
-                handleAck(blockPos, predictionData.getOriginalBlockId(), predictionData.getPlayerX(), predictionData.getPlayerY(), predictionData.getPlayerZ());
-            }
-        });
+        predictionTracker.handleBlockBreakAck(blockPos, blockState, action, accepted);
     }
 
     // Puts the server's block back, false if grim already had it
-    private boolean revertBlock(@NotNull Vector3i blockPos, int originalBlockId) {
-        // If we need to change the world block state
+    boolean revertBlock(@NotNull Vector3i blockPos, int originalBlockId) {
         if (getBlock(blockPos).getGlobalId() == originalBlockId) return false;
 
         player.blockHistory.add(
@@ -211,86 +134,29 @@ public class CompensatedWorld implements PacketWorld {
         return true;
     }
 
-    private void handleAck(@NotNull Vector3i blockPos, int originalBlockId, double playerX, double playerY, double playerZ) {
-        if (!revertBlock(blockPos, originalBlockId)) return;
-
-        WrappedBlockState state = WrappedBlockState.getByGlobalId(blockVersion, originalBlockId);
-
-        // The player will teleport themselves if they get stuck in the reverted block
-        if (isStuckInRevertedBlock(blockPos, state)) {
-            player.lastX = player.x;
-            player.lastY = player.y;
-            player.lastZ = player.z;
-            player.x = playerX;
-            player.y = playerY;
-            player.z = playerZ;
-            player.boundingBox = GetBoundingBox.getCollisionBoxForPlayer(player, player.x, player.y, player.z);
-        }
-    }
-
-    // 1.16.2+ only goes back if the reverted block would leave it stuck, checked from where it is when the block comes back
-    // (Player.isColliding). Older clients always go back
-    private boolean isStuckInRevertedBlock(Vector3i pos, WrappedBlockState state) {
-        if (player.getClientVersion().isOlderThan(ClientVersion.V_1_16_2)) return true;
-
-        // Shapes like scaffolding pick their box from lastY, which is still where the player broke the block from
-        final double lastY = player.lastY;
-        player.lastY = player.y;
-        try {
-            return CollisionData.getData(state.getType()).getMovementCollisionBox(player, player.getClientVersion(), state, pos.getX(), pos.getY(), pos.getZ()).isIntersected(player.boundingBox);
-        } finally {
-            player.lastY = lastY;
-        }
-    }
-
     public void handleBlockBreakPrediction(@NotNull WrapperPlayClientPlayerDigging digging) {
-        // 1.14.4 intentional and correct, do not change it to 1.14
-        if (player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_14_4) && player.getClientVersion().isOlderThanOrEquals(ClientVersion.V_1_18_2)) {
-            unackedActions.put(new Pair<>(digging.getBlockPosition(), digging.getAction()), new Vector3d(player.x, player.y, player.z));
-        }
+        predictionTracker.handleBlockBreakPrediction(digging);
     }
 
     public void stopPredicting(PacketWrapper<?> wrapper) {
-        if (player.getClientVersion().isOlderThanOrEquals(ClientVersion.V_1_18_2)) return; // No predictions
-        this.isCurrentlyPredicting = false; // We aren't in a block place or use item
+        predictionTracker.stopPredicting(wrapper);
+    }
 
-        if (this.currentlyChangedBlocks.isEmpty()) return; // Nothing to change
+    public void onMovementTick() {
+        predictionTracker.onMovementTick();
+    }
 
-        List<Vector3i> toApplyBlocks = this.currentlyChangedBlocks; // We must now track the client applying the server predicted blocks
-        this.currentlyChangedBlocks = new LinkedList<>(); // Reset variable without changing original
+    public boolean wasRecentlyChangedByServer(int x, int y, int z) {
+        return predictionTracker.wasRecentlyChangedByServer(x, y, z);
+    }
 
-        // We don't need to simulate any packets, it is native to the version we are on
-        if (PacketEvents.getAPI().getServerManager().getVersion().isNewerThanOrEquals(ServerVersion.V_1_19)) {
-            // Pull the confirmation ID out of the packet
-            int confirmationId = 0;
-            if (wrapper instanceof WrapperPlayClientPlayerBlockPlacement playerBlockPlacement) {
-                confirmationId = playerBlockPlacement.getSequence();
-            } else if (wrapper instanceof WrapperPlayClientUseItem useItem) {
-                confirmationId = useItem.getSequence();
-            } else if (wrapper instanceof WrapperPlayClientPlayerDigging playerDigging) {
-                confirmationId = playerDigging.getSequence();
-            }
-
-            serverIsCurrentlyProcessingThesePredictions.put(confirmationId, toApplyBlocks);
-        } else {
-            // ViaVersion is updated and runs tasks with bukkit which is correct
-            // So we must wait for the bukkit thread to start ticking so via can "confirm" it.
-            //
-            // no need to support Folia on this one because Folia is 1.19+ only
-            GrimAPI.INSTANCE.getScheduler().getGlobalRegionScheduler().run(GrimAPI.INSTANCE.getGrimPlugin(), () -> {
-                // And then we jump back to the netty thread to simulate that Via sent the confirmation
-                player.runSafely(() -> applyBlockChanges(toApplyBlocks));
-            });
-        }
+    public void clearDeferredConfirmationIfQueueEmpty() {
+        predictionTracker.clearDeferredConfirmationIfQueueEmpty();
     }
 
     public void clearPredictions() {
         clearBlockBreakTarget();
-        originalServerBlocks.clear();
-        currentlyChangedBlocks = new LinkedList<>();
-        serverIsCurrentlyProcessingThesePredictions.clear();
-        unackedActions.clear();
-        isCurrentlyPredicting = false;
+        predictionTracker.clear();
     }
 
     @Contract(pure = true)
@@ -340,9 +206,7 @@ public class CompensatedWorld implements PacketWorld {
 
     // The prediction retains the server block state until acknowledgement, even while the local block is solid.
     public boolean isGhostSupport(Vector3i pos) {
-        BlockPrediction prediction = originalServerBlocks.get(pos.getSerializedPosition());
-        if (prediction == null) return false;
-        return WrappedBlockState.getByGlobalId(blockVersion, prediction.getOriginalBlockId()).getType().isAir();
+        return predictionTracker.isGhostSupport(pos);
     }
 
     public void updateBlock(@NotNull Vector3i pos, @NotNull WrappedBlockState state) {
@@ -354,20 +218,7 @@ public class CompensatedWorld implements PacketWorld {
     }
 
     public void updateBlock(@NotNull Vector3i pos, int combinedID) {
-        BlockPrediction prediction = originalServerBlocks.get(pos.getSerializedPosition());
-
-        if (isCurrentlyPredicting) {
-            if (prediction == null) {
-                originalServerBlocks.put(pos.getSerializedPosition(), new BlockPrediction(currentlyChangedBlocks, getBlock(pos).getGlobalId(), player.x, player.y, player.z)); // Remember server controlled block type
-            } else {
-                prediction.setForBlockUpdate(currentlyChangedBlocks); // Block existing there was placed by client, mark block to have a new prediction
-            }
-            currentlyChangedBlocks.add(pos);
-        }
-
-        if (!isCurrentlyPredicting && prediction != null) {
-            // Server has a more up-to-date block, although client is more recent, replace the original serialized position
-            prediction.setOriginalBlockId(combinedID);
+        if (predictionTracker.beforeBlockUpdate(pos, combinedID)) {
             return;
         }
 
@@ -429,8 +280,12 @@ public class CompensatedWorld implements PacketWorld {
 
                 // Handle stupidity such as fluids changing in idle ticks.
                 player.pointThreeEstimator.handleChangeBlock(x, y, z, newState);
+                if (!predictionTracker.isPredicting()) {
+                    predictionTracker.recordServerBlockChange(pos);
+                }
             }
         }
+        predictionTracker.afterServerBlockUpdate(pos, combinedID);
     }
 
     public void tickOpenable(int blockX, int blockY, int blockZ) {

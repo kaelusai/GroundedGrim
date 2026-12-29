@@ -5,6 +5,7 @@ import ac.grim.grimac.checks.impl.badpackets.*;
 import ac.grim.grimac.checks.impl.elytra.ElytraFrequency;
 import ac.grim.grimac.checks.impl.elytra.ElytraN;
 import ac.grim.grimac.checks.impl.movement.AirStuck;
+import ac.grim.grimac.checks.impl.prediction.Phase;
 import ac.grim.grimac.checks.impl.movement.NoSlow;
 import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.utils.data.KnownInput;
@@ -229,6 +230,8 @@ public class PacketPlayerRespawn extends PacketListenerAbstract {
                 if (airStuck != null) airStuck.onRespawnNetty();
                 ElytraN elytraN = player.checkManager.get(ElytraN.class);
                 if (elytraN != null) elytraN.onRespawnNetty();
+                Phase phase = player.checkManager.get(Phase.class);
+                if (phase != null) phase.clearTraversalState();
 
                 final boolean keepTrackedData = this.hasFlag(respawn, KEEP_TRACKED_DATA);
 
