@@ -313,7 +313,6 @@ public class CheckManager implements BasicReloadable {
                 // debug
                 .put(SuperDebug.class, new SuperDebug(player))
                 .put(DebugHandler.class, new DebugHandler(player))
-                .put(PacketLogger.class, new PacketLogger(player))
 
                 // Update mining targets together after other checks can cancel the start.
                 .put(FastBreak.class, new FastBreak(player))
@@ -324,7 +323,8 @@ public class CheckManager implements BasicReloadable {
                 .put(CompensatedFireworks.class, player.fireworks)
                 .put(SneakingEstimator.class, new SneakingEstimator(player))
                 .put(LastInstanceManager.class, player.lastInstanceManager)
-                .put(SetbackBlocker.class, new SetbackBlocker(player)) // Must be last class otherwise we can't check while blocking packets
+                .put(SetbackBlocker.class, new SetbackBlocker(player)) // Must be last check otherwise we can't check while blocking packets
+                .put(PacketLogger.class, new PacketLogger(player)) // Observe final cancellation state after SetbackBlocker
                 .build();
 
         ArrayList<AbstractCheck> checks = new ArrayList<>();
@@ -509,6 +509,10 @@ public class CheckManager implements BasicReloadable {
 
     public DebugHandler getDebugHandler() {
         return get(DebugHandler.class);
+    }
+
+    public PacketLogger getPacketLogger() {
+        return get(PacketLogger.class);
     }
 
     private void init() {

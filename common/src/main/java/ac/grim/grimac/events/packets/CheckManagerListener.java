@@ -2,6 +2,7 @@ package ac.grim.grimac.events.packets;
 
 import ac.grim.grimac.GrimAPI;
 import ac.grim.grimac.checks.impl.badpackets.BadPacketsB;
+import ac.grim.grimac.checks.impl.misc.PacketLogger;
 import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.predictionengine.PlayerBaseTick;
 import ac.grim.grimac.utils.anticheat.update.*;
@@ -493,6 +494,7 @@ public class CheckManagerListener extends PacketListenerAbstract {
         if (event.isCancelled() && (WrapperPlayClientPlayerFlying.isFlying(event.getPacketType())
                 || event.getPacketType() == PacketType.Play.Client.VEHICLE_MOVE
                 || event.getPacketType() == PacketType.Play.Client.TELEPORT_CONFIRM)) {
+            logCancelled(GrimAPI.INSTANCE.getPlayerDataManager().getPlayer(event.getUser()), event);
             return;
         }
 
@@ -516,6 +518,7 @@ public class CheckManagerListener extends PacketListenerAbstract {
             if (!Double.isFinite(teleportConfirm.getX()) || !Double.isFinite(teleportConfirm.getY()) || !Double.isFinite(teleportConfirm.getZ()) || !Float.isFinite(teleportConfirm.getYaw()) || !Float.isFinite(teleportConfirm.getPitch())) {
                 event.setCancelled(true);
                 player.onPacketCancel();
+                logCancelled(player, event);
                 return;
             }
 
@@ -577,6 +580,7 @@ public class CheckManagerListener extends PacketListenerAbstract {
             player.packetStateData.cancelDuplicatePacket = false;
             player.packetStateData.lastPacketWasOnePointSeventeenDuplicate = false;
             player.packetStateData.lastPacketWasTeleport = false;
+            logCancelled(player, event);
             return;
         }
 
@@ -825,6 +829,14 @@ public class CheckManagerListener extends PacketListenerAbstract {
         }
 
         player.packetStateData.lastClaimedPosition = position;
+    }
+
+    private static void logCancelled(GrimPlayer player, @NotNull PacketReceiveEvent event) {
+        if (player == null || player.checkManager == null) return;
+        PacketLogger logger = player.checkManager.getPacketLogger();
+        if (logger != null && logger.isActive()) {
+            logger.onCancelledPacketReceive(event);
+        }
     }
 
     private static void handleFlying(GrimPlayer player, double x, double y, double z, float yaw, float pitch, boolean hasPosition, boolean hasLook, boolean onGround, @NotNull TeleportAcceptData teleportData) {

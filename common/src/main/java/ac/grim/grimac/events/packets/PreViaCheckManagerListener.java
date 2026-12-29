@@ -1,6 +1,7 @@
 package ac.grim.grimac.events.packets;
 
 import ac.grim.grimac.GrimAPI;
+import ac.grim.grimac.checks.impl.misc.PacketLogger;
 import ac.grim.grimac.player.GrimPlayer;
 import com.github.retrooper.packetevents.event.PacketListenerAbstract;
 import com.github.retrooper.packetevents.event.PacketListenerPriority;
@@ -40,7 +41,14 @@ public class PreViaCheckManagerListener extends PacketListenerAbstract {
 
         if (CheckManagerListener.isNonVanillaPluginMessage(event)) return; // we don't care about this packet
 
+        boolean wasCancelled = event.isCancelled();
         player.checkManager.onPreViaPacketReceive(event);
+        if (!wasCancelled && event.isCancelled()) {
+            PacketLogger logger = player.checkManager.getPacketLogger();
+            if (logger != null && logger.isActive()) {
+                logger.onCancelledPacketReceive(event);
+            }
+        }
     }
 
     @Override

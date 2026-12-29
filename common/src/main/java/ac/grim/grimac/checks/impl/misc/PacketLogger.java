@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 @CheckData(name = "PacketLogger", configName = "PacketLogger", decay = 0, setback = -1)
 public class PacketLogger extends Check implements PacketReceiveListener, PacketSendListener {
@@ -47,11 +48,12 @@ public class PacketLogger extends Check implements PacketReceiveListener, Packet
     private static final DateTimeFormatter FILE_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss");
 
     private volatile boolean active;
-    private Filter filter = Filter.ALL;
-    private Side side = Side.BOTH;
-    private int timeoutSeconds;
-    private long startTime;
-    private int tickCounter;
+    private volatile Filter filter = Filter.ALL;
+    private volatile Side side = Side.BOTH;
+    private volatile int timeoutSeconds;
+    private volatile long startTime;
+    private volatile int sessionId;
+    private final AtomicInteger tickCounter = new AtomicInteger();
     private BufferedWriter writer;
 
     public PacketLogger(GrimPlayer player) {
@@ -68,18 +70,24 @@ public class PacketLogger extends Check implements PacketReceiveListener, Packet
 
     public synchronized boolean start() {
         if (active) return false;
+        BufferedWriter bw = null;
         try {
             File dir = new File(GrimAPI.INSTANCE.getGrimPlugin().getDataFolder(), "logs" + File.separator + "packets");
             dir.mkdirs();
             String name = player.user.getProfile().getName() + "_" + LocalDateTime.now().format(FILE_FMT) + ".csv";
-            writer = new BufferedWriter(new FileWriter(new File(dir, name)));
-            writer.write("tick,timestamp,direction,packet_type,data");
-            writer.newLine();
-            tickCounter = 0;
+            bw = new BufferedWriter(new FileWriter(new File(dir, name)));
+            bw.write("tick,timestamp,direction,packet_type,data");
+            bw.newLine();
+            writer = bw;
+            tickCounter.set(0);
             startTime = System.currentTimeMillis();
+            sessionId++;
             active = true;
             return true;
         } catch (IOException e) {
+            if (bw != null) {
+                try { bw.close(); } catch (IOException ignored) {}
+            }
             LogUtil.error("Failed to start packet logger for " + player.user.getProfile().getName(), e);
             return false;
         }
@@ -96,32 +104,61 @@ public class PacketLogger extends Check implements PacketReceiveListener, Packet
 
     @Override
     public void onPacketReceive(PacketReceiveEvent event) {
-        if (!active || side == Side.S2C) return;
-        checkTimeout();
+        if (!active) return;
+        int sid = sessionId;
+        if (side == Side.S2C || checkTimeout(sid)) return;
 
         PacketTypeCommon type = event.getPacketType();
         if (!matches(type, true)) return;
-        if (WrapperPlayClientPlayerFlying.isFlying(type)) tickCounter++;
+        if (WrapperPlayClientPlayerFlying.isFlying(type)) tickCounter.incrementAndGet();
 
-        write("C2S", type.getName(), PacketDataExtractor.extractC2S(event));
+        write(sid, "C2S", type.getName(), appendCancelled(PacketDataExtractor.extractC2S(event), event.isCancelled()));
+    }
+
+    public void onCancelledPacketReceive(PacketReceiveEvent event) {
+        if (!active) return;
+        int sid = sessionId;
+        if (side == Side.S2C || checkTimeout(sid)) return;
+
+        PacketTypeCommon type = event.getPacketType();
+        if (!matches(type, true)) return;
+        if (WrapperPlayClientPlayerFlying.isFlying(type)) tickCounter.incrementAndGet();
+
+        write(sid, "C2S", type.getName(), appendCancelled(PacketDataExtractor.extractC2S(event), true));
+    }
+
+    public void logSilentSetback(double x, double y, double z, int flagsMask, int teleportId) {
+        if (!active) return;
+        int sid = sessionId;
+        if (side == Side.C2S || checkTimeout(sid)) return;
+        if (!matches(PacketType.Play.Server.PLAYER_POSITION_AND_LOOK, false)) return;
+
+        write(sid, "S2C", PacketType.Play.Server.PLAYER_POSITION_AND_LOOK.getName(),
+                PacketDataExtractor.formatSilentSetback(x, y, z, flagsMask, teleportId));
+    }
+
+    private static String appendCancelled(String data, boolean cancelled) {
+        if (!cancelled) return data;
+        return data.isEmpty() ? "cancelled=true" : data + " cancelled=true";
     }
 
     @Override
     public void onPacketSend(PacketSendEvent event) {
-        if (!active || side == Side.C2S) return;
-        checkTimeout();
+        if (!active) return;
+        int sid = sessionId;
+        if (side == Side.C2S || checkTimeout(sid)) return;
 
         PacketTypeCommon type = event.getPacketType();
         if (!matches(type, false)) return;
 
-        write("S2C", type.getName(), PacketDataExtractor.extractS2C(event));
+        write(sid, "S2C", type.getName(), PacketDataExtractor.extractS2C(event));
     }
 
-    private synchronized void write(String dir, String packet, String data) {
-        if (writer == null) return;
+    private synchronized void write(int expectedSession, String dir, String packet, String data) {
+        if (writer == null || !active || sessionId != expectedSession) return;
         try {
             long ts = System.currentTimeMillis() - startTime;
-            writer.write(tickCounter + "," + ts + "," + dir + "," + packet + ",\"" + data.replace("\"", "\"\"") + "\"");
+            writer.write(tickCounter.get() + "," + ts + "," + dir + "," + packet + ",\"" + data.replace("\"", "\"\"") + "\"");
             writer.newLine();
         } catch (IOException e) {
             LogUtil.error("PacketLogger write error", e);
@@ -130,8 +167,9 @@ public class PacketLogger extends Check implements PacketReceiveListener, Packet
     }
 
     private boolean matches(PacketTypeCommon type, boolean c2s) {
-        if (filter == Filter.ALL) return true;
-        return switch (filter) {
+        Filter current = filter;
+        if (current == Filter.ALL) return true;
+        return switch (current) {
             case MOVEMENT -> MOVEMENT_PACKETS.contains(type);
             case COMBAT -> COMBAT_PACKETS.contains(type);
             case ABILITIES -> c2s ? ABILITIES_C2S.contains(type) : ABILITIES_S2C.contains(type);
@@ -139,7 +177,16 @@ public class PacketLogger extends Check implements PacketReceiveListener, Packet
         };
     }
 
-    private void checkTimeout() {
-        if (timeoutSeconds > 0 && System.currentTimeMillis() - startTime > timeoutSeconds * 1000L) stop();
+    private boolean checkTimeout(int expectedSession) {
+        int timeout = timeoutSeconds;
+        if (timeout > 0 && System.currentTimeMillis() - startTime > timeout * 1000L) {
+            synchronized (this) {
+                if (active && sessionId == expectedSession) {
+                    stop();
+                }
+            }
+            return true;
+        }
+        return false;
     }
 }
