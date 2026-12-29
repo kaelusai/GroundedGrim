@@ -31,9 +31,19 @@ public class PacketOrderO extends Check implements PacketReceiveListener {
     public void onPacketReceive(PacketReceiveEvent event) {
         if (event.getPacketType() == PacketType.Play.Client.CLIENT_TICK_END) {
             flying = false;
+            return;
         }
 
-        if (isFlying(event.getPacketType()) && !player.packetStateData.lastPacketWasTeleport) {
+        if (!player.getSetbackTeleportUtil().hasAcceptedSpawnTeleport) {
+            flying = false;
+            return;
+        }
+
+        if (player.packetStateData.lastPacketWasTeleport) {
+            return;
+        }
+
+        if (isFlying(event.getPacketType())) {
             flying = true;
             return;
         }
