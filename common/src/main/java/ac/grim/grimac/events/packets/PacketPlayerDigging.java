@@ -18,6 +18,7 @@ import com.github.retrooper.packetevents.protocol.player.ClientVersion;
 import com.github.retrooper.packetevents.protocol.player.DiggingAction;
 import com.github.retrooper.packetevents.protocol.player.InteractionHand;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerDigging;
+import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNull;
 
 public class PacketPlayerDigging extends PacketListenerAbstract {
@@ -67,8 +68,22 @@ public class PacketPlayerDigging extends PacketListenerAbstract {
             int useSeq = player.packetStateData.nextClientUseSeq();
             if (player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_9)) {
                 ItemUseStateHelper.scheduleUseAntiStick(player, useSeq);
+            } else {
+                player.packetStateData.remainingItemUsageTicks = getLegacyItemUseTicks(item);
             }
         }
+    }
+
+    @Contract(pure = true)
+    private static int getLegacyItemUseTicks(ItemStack itemStack) {
+        ItemType material = itemStack.getType();
+        if (material == ItemTypes.BOW || material.hasAttribute(ItemTypes.ItemAttribute.SWORD)) return 72000;
+        if (material.hasAttribute(ItemTypes.ItemAttribute.EDIBLE)
+                || material == ItemTypes.POTION
+                || material == ItemTypes.MILK_BUCKET) {
+            return 32;
+        }
+        return 0;
     }
 
     @Override
@@ -80,6 +95,7 @@ public class PacketPlayerDigging extends PacketListenerAbstract {
                 if (player == null) return;
 
                 player.packetStateData.setSlowedByUsingItem(false);
+                player.packetStateData.remainingItemUsageTicks = 0;
                 player.packetStateData.clearClientUseAttempt();
                 player.packetStateData.slowedByUsingItemTransaction = player.lastTransactionReceived.get();
                 player.packetStateData.nextMetaUseSeq();

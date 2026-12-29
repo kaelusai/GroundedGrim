@@ -31,7 +31,6 @@ public class NoSlow extends Check implements PostPredictionListener {
     private static final int FLAG_COOLDOWN_TICKS = 3;
     private static final double LEGACY_DEFAULT_GAIN = 0.0784;
 
-    // Read by PacketPlayerDigging.
     public boolean didSlotChangeLastTick;
     // Config fields must NOT have subclass initializers because Check.<init> runs onReload() first.
     private double offsetToFlag;

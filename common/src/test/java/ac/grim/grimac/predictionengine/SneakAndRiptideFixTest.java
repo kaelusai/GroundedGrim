@@ -129,7 +129,7 @@ class SneakAndRiptideFixTest {
         player.uncertaintyHandler.stuckOnEdge.reset();
         player.uncertaintyHandler.lastStuckWest.reset();
         player.predictedVelocity = new VectorData(new Vector3dm(), VectorData.VectorType.Normal);
-        estimator.storePossibleVelocities(List.of(new VectorData(new Vector3dm(-0.8, 0, 0), VectorData.VectorType.Normal)));
+        estimator.storePossibleVelocities(List.of(new VectorData(new Vector3dm(-0.8, 0, 0), VectorData.VectorType.Normal)), 0.1f);
         estimator.onPredictionComplete(new PredictionComplete(0, mock(PositionUpdate.class), true));
         assertTrue(estimator.getSneakingPotentialHiddenVelocity().minX < -0.5);
 
@@ -138,7 +138,7 @@ class SneakAndRiptideFixTest {
         assertEquals(0.0, estimator.getSneakingPotentialHiddenVelocity().minX, 1e-6);
         player.getSetbackTeleportUtil().blockOffsets = false;
 
-        estimator.storePossibleVelocities(List.of(new VectorData(new Vector3dm(-0.8, 0, 0), VectorData.VectorType.Normal)));
+        estimator.storePossibleVelocities(List.of(new VectorData(new Vector3dm(-0.8, 0, 0), VectorData.VectorType.Normal)), 0.1f);
         estimator.onPredictionComplete(new PredictionComplete(0, mock(PositionUpdate.class), true));
         player.lastWasClimbing = 0.1176;
         player.canSwimHop = true;

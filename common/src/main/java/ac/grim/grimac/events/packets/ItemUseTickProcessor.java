@@ -5,6 +5,7 @@ import ac.grim.grimac.checks.type.PrePredictionPacketReceiveListener;
 import ac.grim.grimac.player.GrimPlayer;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
+import com.github.retrooper.packetevents.protocol.player.ClientVersion;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerFlying;
 
 /**
@@ -41,6 +42,12 @@ public class ItemUseTickProcessor extends GrimProcessor implements PrePrediction
             player.packetStateData.setSlowedByUsingItem(false);
             player.packetStateData.nextClientUseSeq();
             player.checkManager.getNoSlow().didSlotChangeLastTick = true;
+        }
+
+        if (player.getClientVersion().isOlderThanOrEquals(ClientVersion.V_1_8)
+                && player.packetStateData.remainingItemUsageTicks > 0
+                && --player.packetStateData.remainingItemUsageTicks == 0) {
+            player.packetStateData.setSlowedByUsingItem(false);
         }
     }
 }

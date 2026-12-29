@@ -16,7 +16,7 @@ import versioning.VersionUtil
 
 BuildConfig.init(project)
 
-val baseVersion = "2.3.75"
+val baseVersion = "2.3.76"
 group = "ac.grim.grimac"
 version = VersionUtil.computeVersion(project, baseVersion)
 description = "GroundedGrim - fork of GrimAC by KaelusMC. Simulation anticheat for 1.8-26.3, powered by PacketEvents 2.0."

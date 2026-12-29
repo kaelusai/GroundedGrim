@@ -6,6 +6,7 @@ import ac.grim.grimac.manager.CheckManager;
 import ac.grim.grimac.manager.SetbackTeleportUtil;
 import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.predictionengine.predictions.input.impl.ModernInputTransformer;
+import ac.grim.grimac.utils.data.MainSupportingBlockData;
 import ac.grim.grimac.utils.data.PacketStateData;
 import ac.grim.grimac.utils.data.packetentity.PacketEntitySelf;
 import ac.grim.grimac.utils.enums.Pose;
@@ -22,6 +23,7 @@ import com.github.retrooper.packetevents.protocol.world.states.WrappedBlockState
 import com.github.retrooper.packetevents.protocol.world.states.type.StateTypes;
 import com.github.retrooper.packetevents.settings.PacketEventsSettings;
 import io.github.retrooper.packetevents.impl.netty.NettyManagerImpl;
+import it.unimi.dsi.fastutil.floats.FloatLists;
 
 import java.lang.reflect.Field;
 import java.util.HashSet;
@@ -73,12 +75,16 @@ public final class GrimPlayerFixture {
         when(entities.self.getAttributeValue(Attributes.SCALE)).thenReturn(1.0);
         when(entities.self.getAttributeValue(Attributes.GRAVITY)).thenReturn(0.08);
         when(entities.getPotionLevelForPlayer(any())).thenReturn(OptionalInt.empty());
+        when(entities.getPossiblePlayerSpeeds()).thenReturn(FloatLists.emptyList());
         set(player, "compensatedEntities", entities);
+        player.mainSupportingBlockData = new MainSupportingBlockData(null, false);
         CompensatedWorld world = mock(CompensatedWorld.class);
         when(world.getMinHeight()).thenReturn(-64);
         when(world.getMaxHeight()).thenReturn(320);
         WrappedBlockState defaultAir = WrappedBlockState.getDefaultState(ClientVersion.V_1_21_4, StateTypes.AIR);
         when(world.getBlock(anyInt(), anyInt(), anyInt())).thenReturn(defaultAir);
+        when(world.getBlock(anyDouble(), anyDouble(), anyDouble())).thenReturn(defaultAir);
+        when(world.getBlockType(anyDouble(), anyDouble(), anyDouble())).thenReturn(StateTypes.AIR);
         set(world, "openShulkerBoxes", new HashSet<>());
         set(player, "compensatedWorld", world);
         SetbackTeleportUtil teleports = mock(SetbackTeleportUtil.class);
