@@ -266,14 +266,30 @@ class PacketSelfMetadataListenerTest {
     }
 
     @Test
-    void changingActiveHandKeepsTheExistingUncertaintyWindow() {
+    void changingActiveHandKeepsSlowedWhenSpeedMatchesAndRelaxesOnlyForFaster1_21_11Hand() {
         use(InteractionHand.MAIN_HAND);
         int before = metadata(true, InteractionHand.OFF_HAND);
         acknowledge(before);
-        assertFalse(player.packetStateData.isSlowedByUsingItem());
-        fullSpeedMovement();
-        verify(noSlow, never()).flagAndAlertWithSetback();
+        assertTrue(player.packetStateData.isSlowedByUsingItem());
+        assertEquals(InteractionHand.MAIN_HAND, player.packetStateData.getItemInUseHand());
         acknowledge(before + 1);
+        assertTrue(player.packetStateData.isSlowedByUsingItem());
+        assertEquals(InteractionHand.OFF_HAND, player.packetStateData.getItemInUseHand());
+
+        when(player.getClientVersion()).thenReturn(ClientVersion.V_1_21_11);
+        when(PacketEvents.getAPI().getServerManager().getVersion()).thenReturn(ServerVersion.V_1_21_11);
+        ItemStack slowMain = ItemStack.builder().type(ItemTypes.APPLE).amount(1)
+                .component(ComponentTypes.USE_EFFECTS, new ItemUseEffects(true, true, 0.2F)).build();
+        ItemStack fastOff = ItemStack.builder().type(ItemTypes.APPLE).amount(1)
+                .component(ComponentTypes.USE_EFFECTS, new ItemUseEffects(true, true, 0.6F)).build();
+        when(player.inventory.getItemInHand(InteractionHand.MAIN_HAND)).thenReturn(slowMain);
+        when(player.inventory.getItemInHand(InteractionHand.OFF_HAND)).thenReturn(fastOff);
+        player.packetStateData.resetItemUseState();
+        use(InteractionHand.MAIN_HAND);
+        int fasterBefore = metadata(true, InteractionHand.OFF_HAND);
+        acknowledge(fasterBefore);
+        assertFalse(player.packetStateData.isSlowedByUsingItem());
+        acknowledge(fasterBefore + 1);
         assertTrue(player.packetStateData.isSlowedByUsingItem());
         assertEquals(InteractionHand.OFF_HAND, player.packetStateData.getItemInUseHand());
     }

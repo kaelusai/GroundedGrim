@@ -128,7 +128,7 @@ NoSlow:
     # Marchează între 0.03-0.2 constant cu NoSlow activ
     threshold: 0.001
     # Setback rapid la primul obiect pentru a elimina orice avantaj dat de NoSlow
-    setbackvl: 5
+    setbackvl: 1
     # Scade atunci când jucătorul folosește un item ȘI este încetinit de acesta
     decay: 0.05
 

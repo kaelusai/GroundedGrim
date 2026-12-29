@@ -16,7 +16,7 @@ public class ItemBehaviourRegistry {
             ItemTypes.GOAT_HORN, GoatHornItem.INSTANCE,
             ItemTypes.SPYGLASS, AlwaysUseItem.INSTANCE,
             ItemTypes.CROSSBOW, UnsupportedItem.INSTANCE,
-            ItemTypes.BOW, UnsupportedItem.INSTANCE,
+            ItemTypes.BOW, BowItem.INSTANCE,
             ItemTypes.TRIDENT, TridentItem.INSTANCE
     );
 

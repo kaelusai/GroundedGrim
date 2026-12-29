@@ -128,7 +128,7 @@ NoSlow:
     # Génère des avertissements avec des valeurs comprises entre 0,03 et 0,2 lors de l'utilisation de NoSlow
     threshold: 0.001
     # Renvoyer en arrière sur le premier objet pour éliminer tout avantage donné par NoSlow
-    setbackvl: 5
+    setbackvl: 1
     # Décroissance lorsque le joueur utilise un objet ET est ralenti par celui-ci.
     decay: 0.05
 

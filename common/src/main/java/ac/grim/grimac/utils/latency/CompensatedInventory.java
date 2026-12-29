@@ -98,6 +98,19 @@ public class CompensatedInventory extends GrimProcessor implements PacketReceive
         return inventory.getInventoryStorage().isClientClaimedEmpty(storageSlot);
     }
 
+    public boolean isServerChangeInFlight(InteractionHand hand) {
+        int storageSlot = hand == InteractionHand.OFF_HAND
+                ? Inventory.SLOT_OFFHAND
+                : Inventory.HOTBAR_OFFSET + player.packetStateData.lastSlotSelected;
+        return inventory.getInventoryStorage().isServerChangeInFlight(storageSlot);
+    }
+
+    public void applyHeldItemChange(int slot) {
+        if (slot > 8 || slot < 0) return;
+        this.startOfTickStack = getHeldItem();
+        inventory.setSelected(slot);
+    }
+
     public int countArrows() {
         if (isPacketInventoryActive || player.platformPlayer == null) {
             return inventory.countArrows();
@@ -200,13 +213,6 @@ public class CompensatedInventory extends GrimProcessor implements PacketReceive
             CompensatedInventoryReceiveHandler.handleUseItemArmorSwap(this, player, event);
         } else if (event.getPacketType() == PacketType.Play.Client.PLAYER_DIGGING) {
             CompensatedInventoryReceiveHandler.handlePlayerDiggingDrop(this, player, event);
-        } else if (event.getPacketType() == PacketType.Play.Client.HELD_ITEM_CHANGE) {
-            final int slot = new WrapperPlayClientHeldItemChange(event).getSlot();
-            if (slot > 8 || slot < 0) return;
-
-            // set this before we change the selected slot so we get the previous item held
-            this.startOfTickStack = getHeldItem();
-            inventory.setSelected(slot);
         } else if (event.getPacketType() == PacketType.Play.Client.CREATIVE_INVENTORY_ACTION) {
             CompensatedInventoryReceiveHandler.handleCreativeInventoryAction(this, player, event);
         } else if (event.getPacketType() == PacketType.Play.Client.CLICK_WINDOW && !event.isCancelled()) {

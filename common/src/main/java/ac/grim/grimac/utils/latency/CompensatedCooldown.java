@@ -1,11 +1,11 @@
 package ac.grim.grimac.utils.latency;
 
 import ac.grim.grimac.checks.GrimProcessor;
-import ac.grim.grimac.checks.type.PositionListener;
+import ac.grim.grimac.checks.type.PrePredictionPacketReceiveListener;
 import ac.grim.grimac.player.GrimPlayer;
-import ac.grim.grimac.utils.anticheat.update.PositionUpdate;
 import ac.grim.grimac.utils.data.CooldownData;
 import com.github.retrooper.packetevents.PacketEvents;
+import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.manager.server.ServerVersion;
 import com.github.retrooper.packetevents.protocol.component.ComponentTypes;
 import com.github.retrooper.packetevents.protocol.component.builtin.item.ItemUseCooldown;
@@ -22,7 +22,7 @@ import java.util.concurrent.ConcurrentHashMap;
 // although the client will end the cooldown automatically. Can be applied to any item,
 // note that interactions still get sent to the server with the item but the client does not play the animation
 // nor attempt to predict results (i.e block placing).
-public class CompensatedCooldown extends GrimProcessor implements PositionListener {
+public class CompensatedCooldown extends GrimProcessor implements PrePredictionPacketReceiveListener {
 
     private final ConcurrentHashMap<ResourceLocation, CooldownData> itemCooldownMap = new ConcurrentHashMap<>();
 
@@ -31,14 +31,19 @@ public class CompensatedCooldown extends GrimProcessor implements PositionListen
     }
 
     @Override
-    public void onPositionUpdate(final PositionUpdate positionUpdate) {
-        if (positionUpdate.isTeleport()) return;
+    public void onPrePredictionPacketReceive(final PacketReceiveEvent event) {
+        boolean isVehicleTick = player.inVehicle()
+                && !player.supportsEndTick()
+                && event.getPacketType() == com.github.retrooper.packetevents.protocol.packettype.PacketType.Play.Client.VEHICLE_MOVE;
+        if ((!isTickPacket(event.getPacketType()) && !isVehicleTick) || player.packetStateData.lastPacketWasTeleport) {
+            return;
+        }
 
         for (Iterator<Map.Entry<ResourceLocation, CooldownData>> it = itemCooldownMap.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<ResourceLocation, CooldownData> entry = it.next();
 
-            // Only tick if we have known that this packet has arrived
-            if (entry.getValue().getTransaction() < player.lastTransactionReceived.get()) {
+            // Tick only once the client has acknowledged the transaction sent after SET_COOLDOWN
+            if (entry.getValue().getTransaction() <= player.lastTransactionReceived.get()) {
                 entry.getValue().tick();
             }
 

@@ -11,6 +11,7 @@ import com.github.retrooper.packetevents.protocol.component.ComponentTypes;
 import com.github.retrooper.packetevents.protocol.component.builtin.item.ItemUseEffects;
 import com.github.retrooper.packetevents.protocol.item.ItemStack;
 import com.github.retrooper.packetevents.protocol.player.ClientVersion;
+import com.github.retrooper.packetevents.protocol.player.InteractionHand;
 
 public class ModernInputTransformer extends DoubleInputTransformer { // 1.21.5+
     @Override
@@ -89,13 +90,17 @@ public class ModernInputTransformer extends DoubleInputTransformer { // 1.21.5+
     }
 
     public float getItemUseSpeedMultiplier(GrimPlayer player) {
+        return getItemUseSpeedMultiplier(player, player.packetStateData.getItemInUseHand());
+    }
+
+    public float getItemUseSpeedMultiplier(GrimPlayer player, InteractionHand hand) {
         if (player.getClientVersion().isOlderThan(ClientVersion.V_1_21_11)
                 || PacketEvents.getAPI().getServerManager().getVersion().isOlderThan(ServerVersion.V_1_21_11))
             return 0.2F;
-        if (player.inventory == null)
+        if (player.inventory == null || hand == null)
             return 0.2F;
 
-        ItemStack itemInHand = player.inventory.getItemInHand(player.packetStateData.getItemInUseHand());
+        ItemStack itemInHand = player.inventory.getItemInHand(hand);
         if (itemInHand == null)
             return 0.2F;
         ItemUseEffects useEffects = itemInHand.getComponentOr(ComponentTypes.USE_EFFECTS, null);

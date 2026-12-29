@@ -9,6 +9,7 @@ import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.utils.anticheat.update.PredictionComplete;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerHeldItemChange;
 
 import java.util.ArrayDeque;
 
@@ -52,12 +53,16 @@ public class PacketOrderE extends Check implements PacketReceiveListener, PostPr
     @Override
     public void onPacketReceive(PacketReceiveEvent event) {
         if (event.getPacketType() == PacketType.Play.Client.HELD_ITEM_CHANGE) {
+            if (event.isCancelled()) return;
             int currentFlags = currentFlags();
             if (currentFlags != 0) {
                 if (player.canSkipTicks() && flags.add(currentFlags) || flagAndAlert(write(currentFlags))) {
                     if (shouldModifyPackets()) {
                         event.setCancelled(true);
                         player.onPacketCancel();
+                        if (player.user != null) {
+                            player.user.sendPacket(new WrapperPlayServerHeldItemChange(player.packetStateData.lastSlotSelected));
+                        }
                     }
                     if (player.packetOrderProcessor.isUsing()) {
                         setback = true;

@@ -134,16 +134,22 @@ class ItemUseStateMachineTest {
         player.packetStateData.lastSlotSelected = 0;
         player.packetStateData.setSlowedByUsingItem(true);
         player.packetStateData.lastSlotSelected = 1;
+        ItemUseTickProcessor tickProcessor = new ItemUseTickProcessor(player);
         when(player.supportsEndTick()).thenReturn(false);
 
         PacketReceiveEvent tickEnd = mock(PacketReceiveEvent.class);
         when(tickEnd.getPacketType()).thenReturn(PacketType.Play.Client.CLIENT_TICK_END);
         when(tickEnd.getUser()).thenReturn(user);
-        new PacketPlayerDigging().onPacketReceive(tickEnd);
+        tickProcessor.onPrePredictionPacketReceive(tickEnd);
         assertTrue(player.packetStateData.isSlowedByUsingItem());
 
         when(player.supportsEndTick()).thenReturn(true);
-        new PacketPlayerDigging().onPacketReceive(tickEnd);
+        player.packetStateData.lastPacketWasTeleport = true;
+        tickProcessor.onPrePredictionPacketReceive(tickEnd);
+        assertTrue(player.packetStateData.isSlowedByUsingItem());
+
+        player.packetStateData.lastPacketWasTeleport = false;
+        tickProcessor.onPrePredictionPacketReceive(tickEnd);
         assertFalse(player.packetStateData.isSlowedByUsingItem());
     }
 
@@ -330,16 +336,16 @@ class ItemUseStateMachineTest {
         player.lastTransactionReceived.set(10);
         ItemStack stack = ItemStack.builder().type(ItemTypes.ENDER_PEARL).build();
 
-        PositionUpdate teleport = mock(PositionUpdate.class);
-        when(teleport.isTeleport()).thenReturn(true);
-        cooldown.onPositionUpdate(teleport);
-        cooldown.onPositionUpdate(teleport);
+        PacketReceiveEvent flying = mock(PacketReceiveEvent.class);
+        when(flying.getPacketType()).thenReturn(PacketType.Play.Client.PLAYER_POSITION);
+        player.packetStateData.lastPacketWasTeleport = true;
+        cooldown.onPrePredictionPacketReceive(flying);
+        cooldown.onPrePredictionPacketReceive(flying);
         assertTrue(cooldown.hasItem(stack));
 
-        PositionUpdate normal = mock(PositionUpdate.class);
-        when(normal.isTeleport()).thenReturn(false);
-        cooldown.onPositionUpdate(normal);
-        cooldown.onPositionUpdate(normal);
+        player.packetStateData.lastPacketWasTeleport = false;
+        cooldown.onPrePredictionPacketReceive(flying);
+        cooldown.onPrePredictionPacketReceive(flying);
         assertFalse(cooldown.hasItem(stack));
     }
 

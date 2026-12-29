@@ -75,10 +75,6 @@ public class AttackCooldownHandler extends GrimProcessor implements PreViaPacket
             resetMaximum();
         }
 
-        if (event.getPacketType() == PacketType.Play.Client.HELD_ITEM_CHANGE) {
-            slotChanged = true;
-        }
-
         if (isTickPacket(event.getPacketType())) {
             if (!stackChanged) {
                 ++minTicksSinceLastSwing;
@@ -95,6 +91,10 @@ public class AttackCooldownHandler extends GrimProcessor implements PreViaPacket
             sureItem = null;
             ticksSinceDifferent = -1;
         }
+    }
+
+    public void onHeldItemChange() {
+        slotChanged = true;
     }
 
     public void resetMinimum() {

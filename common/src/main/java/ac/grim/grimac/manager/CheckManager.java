@@ -48,6 +48,7 @@ import ac.grim.grimac.checks.impl.vehicle.*;
 import ac.grim.grimac.checks.impl.velocity.ExplosionHandler;
 import ac.grim.grimac.checks.impl.velocity.KnockbackHandler;
 import ac.grim.grimac.checks.type.*;
+import ac.grim.grimac.events.packets.ItemUseTickProcessor;
 import ac.grim.grimac.events.packets.PacketChangeGameState;
 import ac.grim.grimac.events.packets.PacketEntityReplication;
 import ac.grim.grimac.events.packets.PacketPlayerAbilities;
@@ -109,6 +110,7 @@ public class CheckManager implements BasicReloadable {
                 .put(GhostBlockMitigation.class, new GhostBlockMitigation(player))
                 .put(PredictionRunner.class, new PredictionRunner(player))
                 .put(CompensatedCooldown.class, new CompensatedCooldown(player))
+                .put(ItemUseTickProcessor.class, new ItemUseTickProcessor(player))
                 .put(VehiclePredictionRunner.class, new VehiclePredictionRunner(player))
                 .put(FreezeAttack.class, new FreezeAttack(player))
                 .put(Reach.class, new Reach(player))

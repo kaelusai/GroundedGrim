@@ -122,7 +122,7 @@ NoSlow:
     # Limite per rilevare l'uso scorretto dell'oggetto
     threshold: 0.001
     # Livello di violazione per l'uso scorretto dell'oggetto
-    setbackvl: 5
+    setbackvl: 1
     # Decadimento per l'uso scorretto dell'oggetto
     decay: 0.05
 

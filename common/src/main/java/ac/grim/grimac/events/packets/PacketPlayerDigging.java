@@ -17,9 +17,7 @@ import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.protocol.player.ClientVersion;
 import com.github.retrooper.packetevents.protocol.player.DiggingAction;
 import com.github.retrooper.packetevents.protocol.player.InteractionHand;
-import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientHeldItemChange;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerDigging;
-import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerFlying;
 import org.jetbrains.annotations.NotNull;
 
 public class PacketPlayerDigging extends PacketListenerAbstract {
@@ -39,7 +37,8 @@ public class PacketPlayerDigging extends PacketListenerAbstract {
         player.packetStateData.lastUseItem.onUseItem(hand == InteractionHand.MAIN_HAND, item == null ? ItemTypes.AIR : item.getType());
 
         if (item == null) {
-            player.packetStateData.setSlowedByUsingItem(false);
+            boolean valid = !player.packetStateData.isSlowedByUsingItem() || player.packetStateData.getItemInUseHand() == hand;
+            if (valid) player.packetStateData.setSlowedByUsingItem(false);
             return;
         }
 
@@ -49,10 +48,19 @@ public class PacketPlayerDigging extends PacketListenerAbstract {
             return; // The player has a cooldown, and therefore cannot use this item!
         }
 
+        if (!player.packetStateData.isSlowedByUsingItem() || player.packetStateData.getItemInUseHand() == hand) {
+            player.packetStateData.markClientUseAttempt(hand);
+        }
+
         final ItemType material = item.getType();
         final ItemBehaviour itemBehaviour = ItemBehaviourRegistry.getItemBehaviour(player, material);
 
         if (itemBehaviour.canUse(item, player.compensatedWorld, player, hand)) {
+            // Vanilla LivingEntity#startUsingItem ignores a second USE_ITEM while already using the other hand.
+            // Keep slowedByUsingItemTransaction untouched so the server's ENTITY_METADATA can still correct a desync.
+            if (player.packetStateData.isSlowedByUsingItem() && player.packetStateData.getItemInUseHand() != hand) {
+                return;
+            }
             player.packetStateData.slowedByUsingItemTransaction = player.lastTransactionReceived.get();
             player.packetStateData.setSlowedByUsingItem(true);
             player.packetStateData.setItemInUseHand(hand);
@@ -72,6 +80,7 @@ public class PacketPlayerDigging extends PacketListenerAbstract {
                 if (player == null) return;
 
                 player.packetStateData.setSlowedByUsingItem(false);
+                player.packetStateData.clearClientUseAttempt();
                 player.packetStateData.slowedByUsingItemTransaction = player.lastTransactionReceived.get();
                 player.packetStateData.nextMetaUseSeq();
                 player.packetStateData.nextClientUseSeq();
@@ -85,6 +94,7 @@ public class PacketPlayerDigging extends PacketListenerAbstract {
 
             boolean wasUsingItem = player.packetStateData.isSlowedByUsingItem();
             player.packetStateData.setSlowedByUsingItem(false);
+            player.packetStateData.clearClientUseAttempt();
             player.packetStateData.slowedByUsingItemTransaction = player.lastTransactionReceived.get();
             player.packetStateData.nextMetaUseSeq();
             player.packetStateData.nextClientUseSeq();
@@ -113,53 +123,6 @@ public class PacketPlayerDigging extends PacketListenerAbstract {
                     }
                 }
             }
-        } else if (WrapperPlayClientPlayerFlying.isFlying(event.getPacketType()) || event.getPacketType() == PacketType.Play.Client.CLIENT_TICK_END) {
-            final GrimPlayer player = GrimAPI.INSTANCE.getPlayerDataManager().getPlayer(event.getUser());
-            if (player == null) return;
-            // Flying packets stand in for ticks on a client with no tick end, whose ticks we don't count on
-            if (player.supportsEndTick() == (event.getPacketType() == PacketType.Play.Client.CLIENT_TICK_END)) {
-                player.packetStateData.lastUseItem.onTick(player.inventory.getHeldItem().getType());
-            }
-            if (!player.packetStateData.isSlowedByUsingItem()) return;
-            if (event.getPacketType() == PacketType.Play.Client.CLIENT_TICK_END && !player.supportsEndTick()) return;
-
-            if (!player.packetStateData.lastPacketWasTeleport && !player.packetStateData.lastPacketWasOnePointSeventeenDuplicate) {
-                boolean slotChanged = !player.packetStateData.isUsingItemInOffHand()
-                        && player.packetStateData.getSlowedByUsingItemSlot() != player.packetStateData.lastSlotSelected;
-
-                if (slotChanged) {
-                    player.packetStateData.setSlowedByUsingItem(false);
-                    player.packetStateData.nextClientUseSeq();
-                    player.checkManager.getNoSlow().didSlotChangeLastTick = true;
-                }
-            }
-        } else if (event.getPacketType() == PacketType.Play.Client.HELD_ITEM_CHANGE) {
-            final int slot = new WrapperPlayClientHeldItemChange(event).getSlot();
-
-            // Stop people from spamming the server with an out-of-bounds exception
-            if (slot > 8 || slot < 0) return;
-
-            final GrimPlayer player = GrimAPI.INSTANCE.getPlayerDataManager().getPlayer(event.getUser());
-            if (player == null) return;
-
-            // TODO: do we need to do this with block breaks too?
-            // Prevent issues if the player switches slots, while lagging, standing still, and is placing blocks
-            CheckManagerListener.handleQueuedPlaces(player, false, 0, 0, System.currentTimeMillis());
-
-            if (player.packetStateData.lastSlotSelected != slot) {
-                if (player.isResetItemUsageOnSlotChange()) {
-                    ItemUseStateHelper.scheduleResetItemUsage(player, InteractionHand.MAIN_HAND);
-                }
-
-                boolean usingInMainHand = player.packetStateData.isSlowedByUsingItem() && !player.packetStateData.isUsingItemInOffHand();
-                if (usingInMainHand && player.canSkipTicks() && !player.isTickingReliablyFor(3)) {
-                    player.packetStateData.setSlowedByUsingItem(false);
-                    player.packetStateData.nextClientUseSeq();
-                    player.checkManager.getNoSlow().didSlotChangeLastTick = true;
-                }
-            }
-            player.packetStateData.lastSlotSelected = (byte) slot;
-            player.packetStateData.lastClientSlotChangeTransaction = player.lastTransactionReceived.get();
         }
     }
 }

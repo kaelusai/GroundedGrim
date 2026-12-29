@@ -2,6 +2,7 @@ package ac.grim.grimac.events.packets;
 
 import ac.grim.grimac.GrimAPI;
 import ac.grim.grimac.player.GrimPlayer;
+import ac.grim.grimac.predictionengine.predictions.input.InputTransformer;
 import ac.grim.grimac.utils.data.SprintingState;
 import ac.grim.grimac.utils.math.GrimMath;
 import ac.grim.grimac.utils.nmsutil.WatchableIndexUtil;
@@ -214,7 +215,7 @@ public class PacketSelfMetadataListener extends PacketListenerAbstract {
 
                 player.latencyUtils.addRealTimeTask(markedTransaction, () -> {
                     // A delayed post-transaction must not disable NoSlow.
-                    if (!isActive || player.packetStateData.getItemInUseHand() != hand) {
+                    if (!isActive || shouldRelaxOnHandChange(player, hand)) {
                         player.packetStateData.setSlowedByUsingItem(false);
                     }
                     startedUse.run();
@@ -252,5 +253,17 @@ public class PacketSelfMetadataListener extends PacketListenerAbstract {
                 });
             }
         }
+    }
+
+    private static boolean shouldRelaxOnHandChange(@NotNull GrimPlayer player, @NotNull InteractionHand newHand) {
+        if (!player.packetStateData.isSlowedByUsingItem()) return false;
+        InteractionHand currentHand = player.packetStateData.getItemInUseHand();
+        if (currentHand == newHand) return false;
+        if (player.getClientVersion().isOlderThan(ClientVersion.V_1_21_11)
+                || PacketEvents.getAPI().getServerManager().getVersion().isOlderThan(ServerVersion.V_1_21_11)) {
+            return false;
+        }
+        return InputTransformer.MODERN_INPUT_TRANSFORMER.getItemUseSpeedMultiplier(player, newHand)
+                > InputTransformer.MODERN_INPUT_TRANSFORMER.getItemUseSpeedMultiplier(player, currentHand);
     }
 }
