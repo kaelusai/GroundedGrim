@@ -11,6 +11,7 @@ import ac.grim.grimac.utils.enums.BoatEntityStatus;
 import ac.grim.grimac.utils.math.GrimMath;
 import ac.grim.grimac.utils.math.Vector3dm;
 import ac.grim.grimac.utils.nmsutil.BlockProperties;
+import ac.grim.grimac.utils.nmsutil.CollisionBounds;
 import ac.grim.grimac.utils.nmsutil.Collisions;
 import ac.grim.grimac.utils.nmsutil.GetBoundingBox;
 import ac.grim.grimac.utils.nmsutil.StuckSpeed;
@@ -279,15 +280,41 @@ public class PredictionEngineBoat extends PredictionEngine {
 
     public float getWaterLevelAbove(GrimPlayer player) {
         SimpleCollisionBox axisalignedbb = player.boundingBox;
+        if (!CollisionBounds.isValidBox(axisalignedbb) || !Double.isFinite(player.vehicleData.lastYd)) {
+            return (float) axisalignedbb.maxY;
+        }
         int i = (int) Math.floor(axisalignedbb.minX);
         int j = (int) Math.ceil(axisalignedbb.maxX);
-        int k = (int) Math.floor(axisalignedbb.maxY);
-        int l = (int) Math.ceil(axisalignedbb.maxY - player.vehicleData.lastYd);
         int i1 = (int) Math.floor(axisalignedbb.minZ);
         int j1 = (int) Math.ceil(axisalignedbb.maxZ);
+        long width = (long) j - i;
+        long depth = (long) j1 - i1;
+
+        int minHeight = player.compensatedWorld.getMinHeight();
+        int maxHeight = player.compensatedWorld.getMaxHeight();
+        int k = (int) Math.floor(axisalignedbb.maxY);
+        double upperY = axisalignedbb.maxY - player.vehicleData.lastYd;
+        int l = CollisionBounds.validCoordinate(upperY)
+                ? (int) Math.ceil(upperY)
+                : (upperY < 0 ? minHeight : maxHeight);
+        if (k >= l) {
+            return (float) (l + 1);
+        }
+        if (k < minHeight || k >= maxHeight) {
+            return (float) k;
+        }
+        int clampedL = Math.min(l, maxHeight);
+        long height = Math.min((long) clampedL - k, CollisionBounds.MAX_COLLISION_HEIGHT);
+        if (width > 0 && depth > 0 && (width > CollisionBounds.MAX_COLLISION_BLOCKS
+                || depth > CollisionBounds.MAX_COLLISION_BLOCKS
+                || width * depth > CollisionBounds.MAX_COLLISION_BLOCKS
+                || width * depth * height > CollisionBounds.MAX_COLLISION_BLOCKS)) {
+            return (float) (l + 1);
+        }
+        int maxK = (int) (k + height);
 
         label39:
-        for (int k1 = k; k1 < l; ++k1) {
+        for (int k1 = k; k1 < maxK; ++k1) {
             float f = 0.0F;
 
             for (int l1 = i; l1 < j; ++l1) {

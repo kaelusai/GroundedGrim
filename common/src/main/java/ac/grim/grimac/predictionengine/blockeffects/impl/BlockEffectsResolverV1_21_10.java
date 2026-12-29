@@ -171,8 +171,9 @@ public class BlockEffectsResolverV1_21_10 implements BlockEffectsResolver {
         double tDeltaY = tMaxY * (stepY > 0 ? 1.0 - GrimMath.frac(start.y) : GrimMath.frac(start.y));
         double tDeltaZ = tMaxZ * (stepZ > 0 ? 1.0 - GrimMath.frac(start.z) : GrimMath.frac(start.z));
         int iterationCount = 0;
+        int raySteps = 0;
 
-        while (tDeltaX <= 1.0 || tDeltaY <= 1.0 || tDeltaZ <= 1.0) {
+        while ((tDeltaX <= 1.0 || tDeltaY <= 1.0 || tDeltaZ <= 1.0) && ++raySteps <= 4096) {
             if (tDeltaX < tDeltaY) {
                 if (tDeltaX < tDeltaZ) {
                     currentX += stepX;

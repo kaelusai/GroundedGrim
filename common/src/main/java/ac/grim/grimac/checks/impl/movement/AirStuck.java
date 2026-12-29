@@ -14,6 +14,7 @@ import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.utils.anticheat.LogUtil;
 import ac.grim.grimac.utils.collisions.datatypes.SimpleCollisionBox;
 import ac.grim.grimac.utils.data.SetBackData;
+import ac.grim.grimac.utils.nmsutil.CollisionQueryAbortedException;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.protocol.ConnectionState;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
@@ -344,7 +345,11 @@ public class AirStuck extends Check implements PacketReceiveListener {
         pollCheckScheduled = true;
         player.runSafely(() -> {
             pollCheckScheduled = false;
-            handleSocketFreeze(freezeMs, c);
+            try {
+                handleSocketFreeze(freezeMs, c);
+            } catch (CollisionQueryAbortedException ignored) {
+                // Player was already disconnected or aborted on an invalid/oversized query.
+            }
         });
     }
 

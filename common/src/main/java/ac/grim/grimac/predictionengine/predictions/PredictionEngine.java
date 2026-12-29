@@ -16,6 +16,7 @@ import ac.grim.grimac.utils.data.KnownInput;
 import ac.grim.grimac.utils.data.Triple;
 import ac.grim.grimac.utils.data.VectorData;
 import ac.grim.grimac.utils.latency.CompensatedFireworks;
+import ac.grim.grimac.utils.math.GrimMath;
 import ac.grim.grimac.utils.math.Vector3dm;
 import ac.grim.grimac.utils.math.VectorUtils;
 import ac.grim.grimac.utils.nmsutil.BlockProperties;
@@ -112,101 +113,105 @@ public class PredictionEngine {
         NoSlowPredictionAnalyzer noSlowAnalyzer = NoSlowPredictionAnalyzer.createIfActive(this, player, speed, originalClientVel);
         float stepUpHeight = player.getMaxUpStep();
         boolean bestCandidateDidStep = false;
-        for (VectorData clientVelAfterInput : possibleVelocities) {
-            Vector3dm primaryPushMovement = handleStartingVelocityUncertainty(player, clientVelAfterInput, player.actualMovement);
-            player.uncertaintyHandler.stashBoxTerms(clientVelAfterInput.vector, primaryPushMovement);
+        try {
+            for (VectorData clientVelAfterInput : possibleVelocities) {
+                Vector3dm primaryPushMovement = handleStartingVelocityUncertainty(player, clientVelAfterInput, player.actualMovement);
+                player.uncertaintyHandler.stashBoxTerms(clientVelAfterInput.vector, primaryPushMovement);
 
-            Vector3dm bestTheoreticalCollisionResult = VectorUtils.cutBoxToVector(player.actualMovement, new SimpleCollisionBox(0, Math.min(0, primaryPushMovement.getY()), 0, primaryPushMovement.getX(), Math.max(stepUpHeight, primaryPushMovement.getY()), primaryPushMovement.getZ()).sort());
-            // Check if this vector could ever possible beat the last vector in terms of accuracy
-            // This is quite a good optimization :)
-            if (bestTheoreticalCollisionResult.distanceSquared(player.actualMovement) > bestInput
-                    && !clientVelAfterInput.isKnockback()
-                    && !clientVelAfterInput.isExplosion()
-                    && (noSlowAnalyzer == null || !noSlowAnalyzer.couldImprove(clientVelAfterInput, bestTheoreticalCollisionResult, player.actualMovement))) {
-                continue;
-            }
+                Vector3dm bestTheoreticalCollisionResult = VectorUtils.cutBoxToVector(player.actualMovement, new SimpleCollisionBox(0, Math.min(0, primaryPushMovement.getY()), 0, primaryPushMovement.getX(), Math.max(stepUpHeight, primaryPushMovement.getY()), primaryPushMovement.getZ()).sort());
+                // Check if this vector could ever possible beat the last vector in terms of accuracy
+                // This is quite a good optimization :)
+                if (bestTheoreticalCollisionResult.distanceSquared(player.actualMovement) > bestInput
+                        && !clientVelAfterInput.isKnockback()
+                        && !clientVelAfterInput.isExplosion()
+                        && (noSlowAnalyzer == null || !noSlowAnalyzer.couldImprove(clientVelAfterInput, bestTheoreticalCollisionResult, player.actualMovement))) {
+                    continue;
+                }
 
-            if (clientVelAfterInput.isZeroPointZeroThree()) {
-                player.boundingBox = pointThreeThanksMojang;
-            } else {
-                player.boundingBox = originalBB;
-            }
+                if (clientVelAfterInput.isZeroPointZeroThree()) {
+                    player.boundingBox = pointThreeThanksMojang;
+                } else {
+                    player.boundingBox = originalBB;
+                }
 
-            // Returns pair of primary push movement, and then outputvel
-            player.uncertaintyHandler.isStepMovement = false;
-            Triple<Vector3dm, Vector3dm, Vector3dm> output = doSeekingWallCollisions(player, primaryPushMovement, originalClientVel, clientVelAfterInput);
-            boolean candidateStepped = player.uncertaintyHandler.isStepMovement;
-            primaryPushMovement = output.first();
-            Vector3dm realPrimaryPushMovement = output.third();
-            Vector3dm outputVel = clampMovementToHardBorder(player, output.second());
+                // Returns pair of primary push movement, and then outputvel
+                player.uncertaintyHandler.isStepMovement = false;
+                Triple<Vector3dm, Vector3dm, Vector3dm> output = doSeekingWallCollisions(player, primaryPushMovement, originalClientVel, clientVelAfterInput);
+                boolean candidateStepped = player.uncertaintyHandler.isStepMovement;
+                primaryPushMovement = output.first();
+                Vector3dm realPrimaryPushMovement = output.third();
+                Vector3dm outputVel = clampMovementToHardBorder(player, output.second());
 
-            double resultAccuracy = outputVel.distanceSquared(player.actualMovement);
+                double resultAccuracy = outputVel.distanceSquared(player.actualMovement);
 
-            // Check if this possiblity is zero point zero three and is "close enough" to the player's actual movement
-            if (clientVelAfterInput.isZeroPointZeroThree() && resultAccuracy < 0.001 * 0.001) {
-                player.skippedTickInActualMovement = true;
-            }
+                // Check if this possiblity is zero point zero three and is "close enough" to the player's actual movement
+                if (clientVelAfterInput.isZeroPointZeroThree() && resultAccuracy < 0.001 * 0.001) {
+                    player.skippedTickInActualMovement = true;
+                }
 
-            double reducedOffset = 0;
-            if (clientVelAfterInput.isKnockback() || clientVelAfterInput.isExplosion()) {
-                reducedOffset = player.uncertaintyHandler.reduceOffset(Math.sqrt(resultAccuracy));
-            }
-
-            if (clientVelAfterInput.isKnockback()) {
-                player.checkManager.getKnockbackHandler().handlePredictionAnalysis(reducedOffset);
-            }
-
-            if (clientVelAfterInput.isExplosion()) {
-                player.checkManager.getExplosionHandler().handlePredictionAnalysis(reducedOffset);
-            }
-
-            // This allows us to always check the percentage of knockback taken
-            // A player cannot simply ignore knockback without us measuring how off it was
-            //
-            // Exempt if the player
-            if ((clientVelAfterInput.isKnockback() || clientVelAfterInput.isExplosion()) && !clientVelAfterInput.isZeroPointZeroThree()) {
-                boolean wasVelocityPointThree = player.pointThreeEstimator.determineCanSkipTick(speed, new HashSet<>(Collections.singletonList(clientVelAfterInput)));
+                double reducedOffset = 0;
+                if (clientVelAfterInput.isKnockback() || clientVelAfterInput.isExplosion()) {
+                    reducedOffset = player.uncertaintyHandler.reduceOffset(Math.sqrt(resultAccuracy));
+                }
 
                 if (clientVelAfterInput.isKnockback()) {
-                    player.checkManager.getKnockbackHandler().setPointThree(wasVelocityPointThree);
+                    player.checkManager.getKnockbackHandler().handlePredictionAnalysis(reducedOffset);
                 }
+
                 if (clientVelAfterInput.isExplosion()) {
-                    player.checkManager.getExplosionHandler().setPointThree(wasVelocityPointThree);
+                    player.checkManager.getExplosionHandler().handlePredictionAnalysis(reducedOffset);
+                }
+
+                // This allows us to always check the percentage of knockback taken
+                // A player cannot simply ignore knockback without us measuring how off it was
+                //
+                // Exempt if the player
+                if ((clientVelAfterInput.isKnockback() || clientVelAfterInput.isExplosion()) && !clientVelAfterInput.isZeroPointZeroThree()) {
+                    boolean wasVelocityPointThree = player.pointThreeEstimator.determineCanSkipTick(speed, new HashSet<>(Collections.singletonList(clientVelAfterInput)));
+
+                    if (clientVelAfterInput.isKnockback()) {
+                        player.checkManager.getKnockbackHandler().setPointThree(wasVelocityPointThree);
+                    }
+                    if (clientVelAfterInput.isExplosion()) {
+                        player.checkManager.getExplosionHandler().setPointThree(wasVelocityPointThree);
+                    }
+                }
+
+                if (noSlowAnalyzer != null) {
+                    noSlowAnalyzer.consider(clientVelAfterInput, outputVel, realPrimaryPushMovement, player.actualMovement);
+                }
+
+                if (player.checkManager.getKnockbackHandler().shouldIgnoreForPrediction(clientVelAfterInput) ||
+                        player.checkManager.getExplosionHandler().shouldIgnoreForPrediction(clientVelAfterInput)) {
+                    continue;
+                }
+
+                if (resultAccuracy < bestInput) {
+                    bestCollisionVel = clientVelAfterInput.returnNewModified(outputVel, VectorData.VectorType.BestVelPicked);
+                    bestCollisionVel.preUncertainty = clientVelAfterInput;
+                    player.uncertaintyHandler.commitBoxTerms();
+                    beforeCollisionMovement = primaryPushMovement;
+                    realBeforeCollisionMovement = realPrimaryPushMovement;
+                    bestCandidateDidStep = candidateStepped;
+
+                    // We basically want to avoid falsing ground spoof, try to find a vector that works
+                    player.uncertaintyHandler.isStepMovement = candidateStepped;
+                    if (player.wouldCollisionResultFlagGroundSpoof(primaryPushMovement.getY(), bestCollisionVel.vector.getY()))
+                        resultAccuracy += 0.0001 * 0.0001;
+
+                    bestInput = resultAccuracy;
+                }
+
+                // Close enough, there's no reason to continue our predictions (if either kb or explosion will flag, continue searching)
+                if (bestInput < 1e-5 * 1e-5
+                        && !player.checkManager.getKnockbackHandler().wouldFlag()
+                        && !player.checkManager.getExplosionHandler().wouldFlag()
+                        && (noSlowAnalyzer == null || !noSlowAnalyzer.shouldKeepSearching(bestCollisionVel))) {
+                    break;
                 }
             }
-
-            if (noSlowAnalyzer != null) {
-                noSlowAnalyzer.consider(clientVelAfterInput, outputVel, realPrimaryPushMovement, player.actualMovement);
-            }
-
-            if (player.checkManager.getKnockbackHandler().shouldIgnoreForPrediction(clientVelAfterInput) ||
-                    player.checkManager.getExplosionHandler().shouldIgnoreForPrediction(clientVelAfterInput)) {
-                continue;
-            }
-
-            if (resultAccuracy < bestInput) {
-                bestCollisionVel = clientVelAfterInput.returnNewModified(outputVel, VectorData.VectorType.BestVelPicked);
-                bestCollisionVel.preUncertainty = clientVelAfterInput;
-                player.uncertaintyHandler.commitBoxTerms();
-                beforeCollisionMovement = primaryPushMovement;
-                realBeforeCollisionMovement = realPrimaryPushMovement;
-                bestCandidateDidStep = candidateStepped;
-
-                // We basically want to avoid falsing ground spoof, try to find a vector that works
-                player.uncertaintyHandler.isStepMovement = candidateStepped;
-                if (player.wouldCollisionResultFlagGroundSpoof(primaryPushMovement.getY(), bestCollisionVel.vector.getY()))
-                    resultAccuracy += 0.0001 * 0.0001;
-
-                bestInput = resultAccuracy;
-            }
-
-            // Close enough, there's no reason to continue our predictions (if either kb or explosion will flag, continue searching)
-            if (bestInput < 1e-5 * 1e-5
-                    && !player.checkManager.getKnockbackHandler().wouldFlag()
-                    && !player.checkManager.getExplosionHandler().wouldFlag()
-                    && (noSlowAnalyzer == null || !noSlowAnalyzer.shouldKeepSearching(bestCollisionVel))) {
-                break;
-            }
+        } finally {
+            player.boundingBox = originalBB;
         }
 
         Objects.requireNonNull(bestCollisionVel, "bestCollisionVel");
@@ -221,7 +226,6 @@ public class PredictionEngine {
         player.predictedVelocity = bestCollisionVel; // Set predicted vel to get the vector types later in the move method
         player.uncertaintyHandler.isStepMovement = bestCandidateDidStep;
         player.stuckSpeedMultiplier = bestCollisionVel.stuckSpeedMultiplier;
-        player.boundingBox = originalBB;
 
         // If the closest vector is 0.03, consider it 0.03.
         if (player.predictedVelocity.isZeroPointZeroThree()) {
@@ -311,7 +315,7 @@ public class PredictionEngine {
         //
         // Force 1.13.2 and below players to have something to collide with horizontally to climb
         if (player.pointThreeEstimator.isNearClimbable() && (player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_14) || !Collisions.isEmpty(player, player.boundingBox.copy().expand(
-                player.clientVelocity.getX(), 0, player.clientVelocity.getZ()).expand(0.5, -SimpleCollisionBox.COLLISION_EPSILON, 0.5)))) {
+                GrimMath.clamp(player.clientVelocity.getX(), -16.0, 16.0), 0, GrimMath.clamp(player.clientVelocity.getZ(), -16.0, 16.0)).expand(0.5, -SimpleCollisionBox.COLLISION_EPSILON, 0.5)))) {
 
             // Calculate the Y velocity after friction
             Vector3dm hackyClimbVector = new Vector3dm(0, 0.2, 0);
@@ -1118,16 +1122,21 @@ public class PredictionEngine {
         if (!player.compensatedWorld.containsLiquid(oldBox.expand(0.1, 0.1, 0.1))) return false;
 
         SimpleCollisionBox oldBB = player.boundingBox;
+        double pointThreeToGround;
         player.boundingBox = player.boundingBox.copy().expand(-player.getMovementThreshold(), 0, -player.getMovementThreshold());
-        // By flipping the distance to the ground, we can avoid players from swim hopping on the floor
-        // Although it is unclear what advantage this would even give.
-        double pointThreeToGround = Collisions.collide(player, 0, -player.getMovementThreshold(), 0).getY() + SimpleCollisionBox.COLLISION_EPSILON;
-        player.boundingBox = oldBB;
+        try {
+            // By flipping the distance to the ground, we can avoid players from swim hopping on the floor
+            // Although it is unclear what advantage this would even give.
+            pointThreeToGround = Collisions.collide(player, 0, -player.getMovementThreshold(), 0).getY() + SimpleCollisionBox.COLLISION_EPSILON;
+        } finally {
+            player.boundingBox = oldBB;
+        }
 
         SimpleCollisionBox newBox = player.inVehicle() ? GetBoundingBox.getCollisionBoxForPlayer(player, player.x, player.y, player.z) :
                 GetBoundingBox.getBoundingBoxFromPosAndSize(player, player.x, player.y, player.z, 0.6f, 1.8f);
 
-        return player.uncertaintyHandler.lastHardCollidingLerpingEntity.hasOccurredSince(3) || !Collisions.isEmpty(player, newBox.expand(player.clientVelocity.getX(), -1 * pointThreeToGround, player.clientVelocity.getZ()).expand(0.5, 0.03, 0.5));
+        return player.uncertaintyHandler.lastHardCollidingLerpingEntity.hasOccurredSince(3) || !Collisions.isEmpty(player, newBox.expand(
+                GrimMath.clamp(player.clientVelocity.getX(), -16.0, 16.0), -1 * pointThreeToGround, GrimMath.clamp(player.clientVelocity.getZ(), -16.0, 16.0)).expand(0.5, 0.03, 0.5));
     }
 
     public Vector3dm handleOnClimbable(Vector3dm vector, GrimPlayer player) {

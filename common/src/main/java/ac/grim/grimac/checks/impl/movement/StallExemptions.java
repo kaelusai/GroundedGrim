@@ -8,6 +8,7 @@ import ac.grim.grimac.utils.data.SetBackData;
 import ac.grim.grimac.utils.data.packetentity.JumpableEntity;
 import ac.grim.grimac.utils.data.packetentity.PacketEntity;
 import ac.grim.grimac.utils.math.GrimMath;
+import ac.grim.grimac.utils.nmsutil.CollisionQueryAbortedException;
 import ac.grim.grimac.utils.nmsutil.Collisions;
 import ac.grim.grimac.utils.nmsutil.GetBoundingBox;
 import ac.grim.grimac.utils.nmsutil.Materials;
@@ -131,9 +132,13 @@ public final class StallExemptions {
         if (vehicleBox == null || !StallDescentEngine.hasAcknowledgedChunks(player, vehicleBox)) {
             return false;
         }
-        return !StallDescentEngine.hasBoxGroundSupport(player, vehicleBox)
-                && !isBoxInWater(player, vehicleBox)
-                && !isBoxInLava(player, vehicleBox);
+        try {
+            return !StallDescentEngine.hasBoxGroundSupport(player, vehicleBox)
+                    && !isBoxInWater(player, vehicleBox)
+                    && !isBoxInLava(player, vehicleBox);
+        } catch (CollisionQueryAbortedException ignored) {
+            return false;
+        }
     }
 
     public static boolean isCommonExempt(GrimPlayer player) {

@@ -19,10 +19,10 @@ import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientVe
 public class CrashA extends Check implements PrePredictionPacketReceiveListener {
     private static final double HARD_CODED_BORDER = 2.9999999E7D;
 
-    // The last position the client claimed on the wire, tracked across accepted, cancelled and exempt
-    // packets. The gate measures each move against this rather than player.x (which freezes whenever a
-    // packet is cancelled), so a legit burst of buffered movement reads as N small single-tick deltas
-    // instead of one accumulated multi-tick jump. Netty-thread only.
+    // The last position the client claimed on the wire, tracked across accepted, exempt and externally
+    // cancelled packets so a legit burst of buffered movement reads as N small single-tick deltas.
+    // Jumps cancelled by CrashA itself do not advance this anchor when a setback is issued, preventing
+    // two consecutive huge packets from chaining past the 50-block gate. Netty-thread only.
     private Vector3d lastWire = null;
 
     // Diagnostic switch (CrashA.debug). Logs the raw numbers behind every unrecognised jump so the root
@@ -76,14 +76,15 @@ public class CrashA extends Check implements PrePredictionPacketReceiveListener 
             return;
         }
 
-        // Absolute crash domain (flying only): a raw coord beyond the world border is impossible (the
-        // client pins X/Z to +-2.9999999E7). Strict '>' keeps a player standing on the hard clamp valid.
-        if (flying && (Math.abs(rawX) > HARD_CODED_BORDER || Math.abs(rawZ) > HARD_CODED_BORDER || Math.abs(rawY) > Integer.MAX_VALUE)) {
-            flagAndAlert();
-            executeViolationSetback();
+        // Absolute crash domain: raw coords beyond the hard world border are impossible (the client pins
+        // X/Z to +-2.9999999E7). Strict '>' keeps a player standing on the hard clamp valid.
+        if (Math.abs(rawX) > HARD_CODED_BORDER || Math.abs(rawZ) > HARD_CODED_BORDER || Math.abs(rawY) > Integer.MAX_VALUE) {
             event.setCancelled(true);
+            if (flying) {
+                flagAndAlert();
+                executeViolationSetback();
+            }
             player.onPacketCancel();
-            lastWire = clamped;
             return;
         }
 
@@ -118,11 +119,18 @@ public class CrashA extends Check implements PrePredictionPacketReceiveListener 
             // NEW setback only when one isn't already pending (don't spam). A cooperative player mid-setback is
             // caught on the destination gate above, not here, so cancelling during a pending setback only hits
             // the flooder - the setback is itself a server teleport, so the next honest packet lands on it.
-            if (flying && !player.inVehicle() && !player.getSetbackTeleportUtil().shouldBlockMovement()) {
+            event.setCancelled(true);
+            boolean canSetback = flying && !player.inVehicle() && !player.noSetbackPermission;
+            if (canSetback && !player.getSetbackTeleportUtil().shouldBlockMovement()) {
                 executeViolationSetback();
             }
-            event.setCancelled(true);
             player.onPacketCancel();
+            // Without a setback (vehicles or noSetbackPermission), freezing lastWire on an unattributed
+            // server teleport would softlock subsequent movement packets until kick.
+            if (!canSetback) {
+                lastWire = clamped;
+            }
+            return;
         }
 
         lastWire = clamped;

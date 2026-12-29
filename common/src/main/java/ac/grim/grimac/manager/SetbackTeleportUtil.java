@@ -22,6 +22,7 @@ import ac.grim.grimac.utils.math.Location;
 import ac.grim.grimac.utils.math.Vector3dm;
 import ac.grim.grimac.utils.math.VectorUtils;
 import ac.grim.grimac.utils.nmsutil.BlockProperties;
+import ac.grim.grimac.utils.nmsutil.CollisionQueryAbortedException;
 import ac.grim.grimac.utils.nmsutil.Collisions;
 import ac.grim.grimac.utils.nmsutil.GetBoundingBox;
 import com.github.retrooper.packetevents.PacketEvents;
@@ -248,41 +249,57 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
         SimpleCollisionBox oldBB = player.boundingBox;
         player.boundingBox = GetBoundingBox.getPlayerBoundingBox(player, position.getX(), position.getY(), position.getZ());
 
-        // Mini prediction engine - simulate collisions
-        if (simulateNextTickPosition) {
-            Vector3dm collide = Collisions.collide(player, clientVel.getX(), clientVel.getY(), clientVel.getZ());
+        boolean simulationAborted = false;
+        try {
+            // Mini prediction engine - simulate collisions
+            if (simulateNextTickPosition) {
+                Vector3dm collide = Collisions.collide(player, clientVel.getX(), clientVel.getY(), clientVel.getZ());
 
-            position = position.withX(position.getX() + collide.getX());
-            position = position.withY(position.getY() + collide.getY());
-            // TODO: Is this even needed? Can't reproduce any phasing on vanilla 1.8 when being setback.
-            if (player.getClientVersion().isOlderThan(ClientVersion.V_1_9)) {
-                // 1.8 players need the collision epsilon to not phase into blocks when being setback
-                // Due to simulation, this will not allow a flight bypass by sending a billion invalid movements
-                position = position.withY(position.getY() + SimpleCollisionBox.COLLISION_EPSILON);
-            }
-            position = position.withZ(position.getZ() + collide.getZ());
+                position = position.withX(position.getX() + collide.getX());
+                position = position.withY(position.getY() + collide.getY());
+                // TODO: Is this even needed? Can't reproduce any phasing on vanilla 1.8 when being setback.
+                if (player.getClientVersion().isOlderThan(ClientVersion.V_1_9)) {
+                    // 1.8 players need the collision epsilon to not phase into blocks when being setback
+                    // Due to simulation, this will not allow a flight bypass by sending a billion invalid movements
+                    position = position.withY(position.getY() + SimpleCollisionBox.COLLISION_EPSILON);
+                }
+                position = position.withZ(position.getZ() + collide.getZ());
 
-            if (clientVel.getX() != collide.getX()) {
-                clientVel.setX(BlockProperties.getVelocityAfterHorizontalCollision(player, clientVel.getX()));
-            }
-            if (clientVel.getY() != collide.getY()) {
-                clientVel.setY(BlockProperties.getVelocityAfterVerticalCollision(player, clientVel.getY(), collide.getY()));
-            }
-            if (clientVel.getZ() != collide.getZ()) {
-                clientVel.setZ(BlockProperties.getVelocityAfterHorizontalCollision(player, clientVel.getZ()));
-            }
+                if (clientVel.getX() != collide.getX()) {
+                    clientVel.setX(BlockProperties.getVelocityAfterHorizontalCollision(player, clientVel.getX()));
+                }
+                if (clientVel.getY() != collide.getY()) {
+                    clientVel.setY(BlockProperties.getVelocityAfterVerticalCollision(player, clientVel.getY(), collide.getY()));
+                }
+                if (clientVel.getZ() != collide.getZ()) {
+                    clientVel.setZ(BlockProperties.getVelocityAfterHorizontalCollision(player, clientVel.getZ()));
+                }
 
-            simulateFriction(clientVel);
+                simulateFriction(clientVel);
+            }
+        } catch (CollisionQueryAbortedException abort) {
+            if (abort.isDisconnected()) {
+                throw abort;
+            }
+            simulationAborted = true;
+            clientVel = new Vector3dm();
+        } finally {
+            player.boundingBox = oldBB; // reset back to the new bounding box
         }
 
-        player.boundingBox = oldBB; // reset back to the new bounding box
-
-        if (hasAcceptedSpawnTeleport && !player.isFlying) {
-            SetbackGravityStepper.StepResult stepped = gravityStepper.enforceAirSetbackChain(
-                    player, position, clientVel, System.currentTimeMillis(),
-                    hasExternalVelocity, simulateNextTickPosition);
-            position = stepped.pos();
-            clientVel = stepped.vel();
+        if (hasAcceptedSpawnTeleport && !player.isFlying && !simulationAborted) {
+            try {
+                SetbackGravityStepper.StepResult stepped = gravityStepper.enforceAirSetbackChain(
+                        player, position, clientVel, System.currentTimeMillis(),
+                        hasExternalVelocity, simulateNextTickPosition);
+                position = stepped.pos();
+                clientVel = stepped.vel();
+            } catch (CollisionQueryAbortedException abort) {
+                if (abort.isDisconnected()) {
+                    throw abort;
+                }
+                clientVel = null;
+            }
         }
 
         if (!hasAcceptedSpawnTeleport || player.isFlying)
@@ -303,7 +320,11 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
         double probe = 1e-6;
 
         List<SimpleCollisionBox> boxes = new ArrayList<>();
-        Collisions.getCollisionBoxes(player, feet.copy().expandMin(0, -probe, 0), boxes, false);
+        try {
+            Collisions.getCollisionBoxes(player, feet.copy().expandMin(0, -probe, 0), boxes, false);
+        } catch (CollisionQueryAbortedException abort) {
+            return false;
+        }
 
         for (SimpleCollisionBox box : boxes) {
             if (box.collideY(feet, -probe) != -probe) {

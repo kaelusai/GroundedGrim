@@ -5,10 +5,12 @@ import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.utils.anticheat.LogUtil;
 import ac.grim.grimac.utils.anticheat.MessageUtil;
 import ac.grim.grimac.utils.common.arguments.CommonGrimArguments;
+import io.netty.channel.Channel;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.concurrent.RejectedExecutionException;
 
 public class LatencyUtils {
     private final ArrayDeque<TransactionTask> transactionMap = new ArrayDeque<>();
@@ -29,17 +31,57 @@ public class LatencyUtils {
     }
 
     public void addRealTimeTask(int transaction, boolean async, Runnable runnable) {
-        if (player.lastTransactionReceived.get() >= transaction) {
+        boolean runNow;
+        synchronized (transactionMap) {
+            runNow = player.lastTransactionReceived.get() >= transaction;
+            if (!runNow) {
+                insertOrdered(new TransactionTask(transaction, runnable));
+            }
+        }
+
+        if (runNow) {
             if (async) {
                 player.runSafely(runnable);
             } else {
+                runOnEventLoopOrInline(runnable);
+            }
+        }
+    }
+
+    private void insertOrdered(TransactionTask task) {
+        if (transactionMap.isEmpty() || transactionMap.peekLast().transactionId <= task.transactionId) {
+            transactionMap.addLast(task);
+            return;
+        }
+        // Rare out-of-order enqueue from concurrent callers: preserve monotonic order for early break in handleNettySyncTransaction.
+        ArrayDeque<TransactionTask> tail = new ArrayDeque<>();
+        while (!transactionMap.isEmpty() && transactionMap.peekLast().transactionId > task.transactionId) {
+            tail.addFirst(transactionMap.removeLast());
+        }
+        transactionMap.addLast(task);
+        transactionMap.addAll(tail);
+    }
+
+    private void runOnEventLoopOrInline(Runnable runnable) {
+        Object channelObj = player.user != null ? player.user.getChannel() : null;
+        if (channelObj instanceof Channel channel) {
+            if (!channel.isRegistered()) {
+                return;
+            }
+            if (channel.eventLoop().inEventLoop()) {
                 runnable.run();
+                return;
+            }
+            if (!channel.eventLoop().isShuttingDown()) {
+                try {
+                    channel.eventLoop().execute(runnable);
+                } catch (RejectedExecutionException ignored) {
+                    // EventLoop shut down between isShuttingDown() and execute()
+                }
             }
             return;
         }
-        synchronized (transactionMap) {
-            transactionMap.add(new TransactionTask(transaction, runnable));
-        }
+        runnable.run();
     }
 
     public void handleNettySyncTransaction(int transaction) {

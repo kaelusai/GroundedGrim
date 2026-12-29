@@ -503,6 +503,41 @@ public class CheckManagerListener extends PacketListenerAbstract {
 
         if (isNonVanillaPluginMessage(event)) return; // we don't care about this packet
 
+        double prevX = player.x;
+        double prevY = player.y;
+        double prevZ = player.z;
+        double prevLastX = player.lastX;
+        double prevLastY = player.lastY;
+        double prevLastZ = player.lastZ;
+
+        try {
+            handlePlayPacketReceive(event, player);
+        } catch (CollisionQueryAbortedException abort) {
+            event.setCancelled(true);
+            player.x = prevX;
+            player.y = prevY;
+            player.z = prevZ;
+            player.lastX = prevLastX;
+            player.lastY = prevLastY;
+            player.lastZ = prevLastZ;
+            if (player.uncertaintyHandler != null) {
+                player.uncertaintyHandler.lastHorizontalOffset = 0;
+                player.uncertaintyHandler.lastVerticalOffset = 0;
+            }
+            player.packetStateData.cancelDuplicatePacket = false;
+            player.packetStateData.lastPacketWasOnePointSeventeenDuplicate = false;
+            clearTeleportFlags(player);
+            if (!abort.isDisconnected()) {
+                player.onPacketCancel();
+                if (!player.getSetbackTeleportUtil().shouldBlockMovement()) {
+                    player.getSetbackTeleportUtil().executeNonSimulatingForceResync();
+                }
+            }
+            logCancelled(player, event);
+        }
+    }
+
+    private void handlePlayPacketReceive(PacketReceiveEvent event, GrimPlayer player) {
         // Determine if teleport BEFORE we call the pre-prediction vehicle
         if (event.getPacketType() == PacketType.Play.Client.VEHICLE_MOVE) {
             WrapperPlayClientVehicleMove move = new WrapperPlayClientVehicleMove(event);

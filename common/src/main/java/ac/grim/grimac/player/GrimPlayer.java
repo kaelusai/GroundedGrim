@@ -1023,6 +1023,17 @@ public class GrimPlayer implements GrimUser {
             runnable.run();
             return;
         }
+        if (channel instanceof Channel nettyChannel) {
+            if (!nettyChannel.isRegistered() || nettyChannel.eventLoop().isShuttingDown()) {
+                return;
+            }
+            try {
+                ChannelHelper.runInEventLoop(channel, runnable);
+            } catch (java.util.concurrent.RejectedExecutionException ignored) {
+                // EventLoop shut down between isShuttingDown() and execute()
+            }
+            return;
+        }
         ChannelHelper.runInEventLoop(channel, runnable);
     }
 

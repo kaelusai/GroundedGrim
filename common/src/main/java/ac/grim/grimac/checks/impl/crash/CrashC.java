@@ -5,6 +5,7 @@ import ac.grim.grimac.checks.Check;
 import ac.grim.grimac.checks.CheckData;
 import ac.grim.grimac.checks.type.PreViaPacketReceiveListener;
 import ac.grim.grimac.player.GrimPlayer;
+import ac.grim.grimac.utils.nmsutil.CollisionQueryAbortedException;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.protocol.world.Location;
@@ -46,9 +47,13 @@ public class CrashC extends Check implements PreViaPacketReceiveListener {
     }
 
     private void flagAndCancel(PacketReceiveEvent event, Location pos) {
-        flag(V.write(verbose()).f64(pos.getX()).f64(pos.getY()).f64(pos.getZ()).f32(pos.getYaw()).f32(pos.getPitch()));
-        executeViolationSetback();
         event.setCancelled(true);
+        flag(V.write(verbose()).f64(pos.getX()).f64(pos.getY()).f64(pos.getZ()).f32(pos.getYaw()).f32(pos.getPitch()));
+        try {
+            executeViolationSetback();
+        } catch (CollisionQueryAbortedException ignored) {
+            // Packet is already cancelled and any invalid state abort was handled.
+        }
         player.onPacketCancel();
     }
 
