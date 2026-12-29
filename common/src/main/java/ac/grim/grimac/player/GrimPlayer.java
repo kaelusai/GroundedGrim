@@ -847,7 +847,8 @@ public class GrimPlayer implements GrimUser {
     public boolean exemptOnGround() {
         return inVehicle()
                 || Collections.max(uncertaintyHandler.pistonX) != 0 || Collections.max(uncertaintyHandler.pistonY) != 0
-                || Collections.max(uncertaintyHandler.pistonZ) != 0 || uncertaintyHandler.isStepMovement
+                || Collections.max(uncertaintyHandler.pistonZ) != 0
+                || (uncertaintyHandler.isStepMovement && actualMovement.getY() > 0)
                 || isFlying || compensatedEntities.self.isDead || isInBed || lastInBed || uncertaintyHandler.lastFlyingStatusChange.hasOccurredSince(30)
                 || uncertaintyHandler.lastHardCollidingLerpingEntity.hasOccurredSince(3) || uncertaintyHandler.isOrWasNearGlitchyBlock;
     }

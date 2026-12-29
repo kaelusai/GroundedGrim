@@ -4,6 +4,7 @@ import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.predictionengine.BlockPush;
 import ac.grim.grimac.predictionengine.ElytraUncertainty;
 import ac.grim.grimac.predictionengine.EntityPushSimulator;
+import ac.grim.grimac.predictionengine.LandingUncertainty;
 import ac.grim.grimac.predictionengine.SneakingEstimator;
 import ac.grim.grimac.predictionengine.UncertaintyHandler;
 import ac.grim.grimac.predictionengine.movementtick.MovementTickerPlayer;
@@ -106,6 +107,7 @@ public class PredictionEngine {
 
         NoSlowPredictionAnalyzer noSlowAnalyzer = NoSlowPredictionAnalyzer.createIfActive(this, player, speed, originalClientVel);
         float stepUpHeight = player.getMaxUpStep();
+        boolean bestCandidateDidStep = false;
         for (VectorData clientVelAfterInput : possibleVelocities) {
             Vector3dm primaryPushMovement = handleStartingVelocityUncertainty(player, clientVelAfterInput, player.actualMovement);
             player.uncertaintyHandler.stashBoxTerms(clientVelAfterInput.vector, primaryPushMovement);
@@ -127,7 +129,9 @@ public class PredictionEngine {
             }
 
             // Returns pair of primary push movement, and then outputvel
+            player.uncertaintyHandler.isStepMovement = false;
             Triple<Vector3dm, Vector3dm, Vector3dm> output = doSeekingWallCollisions(player, primaryPushMovement, originalClientVel, clientVelAfterInput);
+            boolean candidateStepped = player.uncertaintyHandler.isStepMovement;
             primaryPushMovement = output.first();
             Vector3dm realPrimaryPushMovement = output.third();
             Vector3dm outputVel = clampMovementToHardBorder(player, output.second());
@@ -182,8 +186,10 @@ public class PredictionEngine {
                 player.uncertaintyHandler.commitBoxTerms();
                 beforeCollisionMovement = primaryPushMovement;
                 realBeforeCollisionMovement = realPrimaryPushMovement;
+                bestCandidateDidStep = candidateStepped;
 
                 // We basically want to avoid falsing ground spoof, try to find a vector that works
+                player.uncertaintyHandler.isStepMovement = candidateStepped;
                 if (player.wouldCollisionResultFlagGroundSpoof(primaryPushMovement.getY(), bestCollisionVel.vector.getY()))
                     resultAccuracy += 0.0001 * 0.0001;
 
@@ -209,6 +215,7 @@ public class PredictionEngine {
 
         player.clientVelocity = realBeforeCollisionMovement.clone();
         player.predictedVelocity = bestCollisionVel; // Set predicted vel to get the vector types later in the move method
+        player.uncertaintyHandler.isStepMovement = bestCandidateDidStep;
         player.stuckSpeedMultiplier = bestCollisionVel.stuckSpeedMultiplier;
         player.boundingBox = originalBB;
 
@@ -736,7 +743,8 @@ public class PredictionEngine {
             if (bounceY < 0) {
                 minVector.setY(bounceY);
             } else {
-                maxVector.setY(bounceY);
+                maxVector.setY(LandingUncertainty.computeUpperBound(
+                        player, vector, isElytraCandidate, bounceY, maxVector.getY()));
             }
         }
 

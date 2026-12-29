@@ -113,12 +113,14 @@ public final class Collisions {
 
         double bestInput = Double.MAX_VALUE;
         Vector3dm bestOrderResult = null;
+        boolean bestOrderStepped = false;
 
         Vector3dm bestTheoreticalCollisionResult = VectorUtils.cutBoxToVector(player.actualMovement, new SimpleCollisionBox(0, Math.min(0, desiredY), 0, desiredX, Math.max(stepUpHeight, desiredY), desiredZ).sort());
         int zeroCount = (desiredX == 0 ? 1 : 0) + (desiredY == 0 ? 1 : 0) + (desiredZ == 0 ? 1 : 0);
 
         for (List<Axis> order : (data != null && data.isZeroPointZeroThree() ? allAxisCombinations : nonStupidityCombinations)) {
             Vector3dm collisionResult = collideBoundingBoxLegacy(new Vector3dm(desiredX, desiredY, desiredZ), player.boundingBox, desiredMovementCollisionBoxes, order);
+            boolean orderStepped = false;
 
             // While running up stairs and holding space, the player activates the "lastOnGround" part without otherwise being able to step
             // 0.03 movement must compensate for stepping elsewhere.  Too much of a hack to include in this method.
@@ -131,7 +133,7 @@ public final class Collisions {
             // At high ping, if you get setback, then you can reach the ground in time. When you are teleported back up by the setback, the game allows you to step up legitimately. By disallowing stepping we prevent a step exploit.
             final boolean disallowStepping = player.getSetbackTeleportUtil().getRequiredSetBack() != null && player.getSetbackTeleportUtil().getRequiredSetBack().getTicksComplete() == 1;
             if (!disallowStepping && stepUpHeight > 0.0F && movingIntoGround && (collisionResult.getX() != desiredX || collisionResult.getZ() != desiredZ)) {
-                player.uncertaintyHandler.isStepMovement = true;
+                final double baseY = collisionResult.getY();
                 // 1.21 significantly refactored this
                 if (player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_21)) {
                     SimpleCollisionBox startingOffsetBox = movingIntoGroundReal ? player.boundingBox.copy().offset(0.0, collisionResult.getY(), 0.0) : player.boundingBox.copy();
@@ -148,7 +150,11 @@ public final class Collisions {
                         Vector3dm vec3d2 = collideBoundingBoxLegacy(new Vector3dm(desiredX, stepHeight, desiredZ), startingOffsetBox, stepCollisions, order);
                         if (getHorizontalDistanceSqr(vec3d2) > getHorizontalDistanceSqr(collisionResult)) {
                             final double d = player.boundingBox.minY - startingOffsetBox.minY;
-                            collisionResult = vec3d2.add(0.0, -d, 0.0);
+                            Vector3dm stepped = vec3d2.add(0.0, -d, 0.0);
+                            if (stepped.getY() > baseY) {
+                                orderStepped = true;
+                            }
+                            collisionResult = stepped;
                             break;
                         }
                     }
@@ -167,7 +173,11 @@ public final class Collisions {
                     }
 
                     if (getHorizontalDistanceSqr(regularStepUp) > getHorizontalDistanceSqr(collisionResult)) {
-                        collisionResult = regularStepUp.add(collideBoundingBoxLegacy(new Vector3dm(0, -regularStepUp.getY() + (player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_14) ? desiredY : 0), 0), player.boundingBox.copy().offset(regularStepUp.getX(), regularStepUp.getY(), regularStepUp.getZ()), desiredMovementCollisionBoxes, order));
+                        Vector3dm stepped = regularStepUp.add(collideBoundingBoxLegacy(new Vector3dm(0, -regularStepUp.getY() + (player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_14) ? desiredY : 0), 0), player.boundingBox.copy().offset(regularStepUp.getX(), regularStepUp.getY(), regularStepUp.getZ()), desiredMovementCollisionBoxes, order));
+                        if (stepped.getY() > baseY) {
+                            orderStepped = true;
+                        }
+                        collisionResult = stepped;
                     }
                 }
             }
@@ -175,17 +185,21 @@ public final class Collisions {
             double resultAccuracy = collisionResult.distanceSquared(bestTheoreticalCollisionResult);
 
             // Step movement doesn't care about ground (due to 0.03)
-            if (player.wouldCollisionResultFlagGroundSpoof(desiredY, collisionResult.getY())) {
+            if (!orderStepped && player.wouldCollisionResultFlagGroundSpoof(desiredY, collisionResult.getY())) {
                 resultAccuracy += 1;
             }
 
             if (resultAccuracy < bestInput) {
                 bestOrderResult = collisionResult;
+                bestOrderStepped = orderStepped;
                 bestInput = resultAccuracy;
                 if (resultAccuracy < 0.00001 * 0.00001) break;
                 if (zeroCount >= 2) break;
             }
 
+        }
+        if (data != null) {
+            player.uncertaintyHandler.isStepMovement = bestOrderStepped;
         }
         return bestOrderResult;
     }
