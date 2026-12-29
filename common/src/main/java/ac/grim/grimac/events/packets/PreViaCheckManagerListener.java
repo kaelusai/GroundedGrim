@@ -31,7 +31,7 @@ public class PreViaCheckManagerListener extends PacketListenerAbstract {
             if (player == null) return;
 
             if (CheckManagerListener.isNonVanillaPluginMessage(event)) return; // we don't care about this packet
-            
+
             player.checkManager.onPreViaPacketReceive(event);
         }
 

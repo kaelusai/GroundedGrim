@@ -58,6 +58,7 @@ public class PacketStateData {
     public boolean lastServerTransWasValid = false;
     @Getter
     private volatile @Range(from = -1, to = 8) byte slowedByUsingItemSlot = -1;
+    public int remainingItemUsageTicks; // 1.8 only
     public boolean sendingBundlePacket;
     public boolean showsDeathScreen = true;
     // Send-side world state updated synchronously on JOIN_GAME/RESPAWN to avoid double-RESPAWN lag races
@@ -148,6 +149,7 @@ public class PacketStateData {
 
     public void resetItemUseState() {
         setSlowedByUsingItem(false);
+        remainingItemUsageTicks = 0;
         clearClientUseAttempt();
         nextMetaUseSeq();
         nextClientUseSeq();

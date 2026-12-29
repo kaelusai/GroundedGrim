@@ -3,6 +3,7 @@ package ac.grim.grimac.events.packets;
 import ac.grim.grimac.GrimAPI;
 import ac.grim.grimac.platform.api.player.PlatformPlayer;
 import ac.grim.grimac.platform.api.scheduler.EntityScheduler;
+import ac.grim.grimac.platform.api.scheduler.PacketLoopScheduler;
 import ac.grim.grimac.platform.api.scheduler.PlatformScheduler;
 import ac.grim.grimac.player.GrimPlayer;
 import com.github.retrooper.packetevents.netty.channel.ChannelHelper;
@@ -132,6 +133,11 @@ final class ItemUseStateHelper {
             GrimAPI.INSTANCE.getItemResetHandler().resetItemUsage(platformPlayer);
         };
 
+        PacketLoopScheduler packetLoopScheduler = getPacketLoopScheduler();
+        if (packetLoopScheduler != null) {
+            packetLoopScheduler.run(GrimAPI.INSTANCE.getGrimPlugin(), platformPlayer, action);
+            return;
+        }
         EntityScheduler entityScheduler = getEntityScheduler();
         if (entityScheduler != null) {
             entityScheduler.execute(platformPlayer, GrimAPI.INSTANCE.getGrimPlugin(), action, null, 0);
@@ -150,6 +156,11 @@ final class ItemUseStateHelper {
             }
         };
 
+        PacketLoopScheduler packetLoopScheduler = getPacketLoopScheduler();
+        if (packetLoopScheduler != null) {
+            packetLoopScheduler.run(GrimAPI.INSTANCE.getGrimPlugin(), platformPlayer, action);
+            return;
+        }
         EntityScheduler entityScheduler = getEntityScheduler();
         if (entityScheduler != null) {
             entityScheduler.execute(platformPlayer, GrimAPI.INSTANCE.getGrimPlugin(), action, null, 0);
@@ -169,5 +180,11 @@ final class ItemUseStateHelper {
         if (GrimAPI.INSTANCE.getLoader() == null) return null;
         PlatformScheduler scheduler = GrimAPI.INSTANCE.getScheduler();
         return scheduler != null ? scheduler.getEntityScheduler() : null;
+    }
+
+    private static @Nullable PacketLoopScheduler getPacketLoopScheduler() {
+        if (GrimAPI.INSTANCE.getLoader() == null) return null;
+        PlatformScheduler scheduler = GrimAPI.INSTANCE.getScheduler();
+        return scheduler != null ? scheduler.getPacketLoopScheduler() : null;
     }
 }

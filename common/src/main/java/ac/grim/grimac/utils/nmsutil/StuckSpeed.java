@@ -68,7 +68,8 @@ public class StuckSpeed {
                         stuckSpeedMask |= StuckSpeed.SWEET_BERRY_BUSH.getIndex();
                     }
 
-                    if (blockType == StateTypes.POWDER_SNOW && x == Math.floor(px) && y == Math.floor(py) && z == Math.floor(pz) && player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_17)) {
+                    if (blockType == StateTypes.POWDER_SNOW && player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_17)
+                            && (!stuckEntityIsLiving || x == Math.floor(px) && y == Math.floor(py) && z == Math.floor(pz))) {
                         stuckSpeedMask |= StuckSpeed.POWDER_SNOW.getIndex();
                     }
                 }
