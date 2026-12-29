@@ -2,6 +2,7 @@ package ac.grim.grimac.predictionengine;
 
 import ac.grim.grimac.checks.GrimProcessor;
 import ac.grim.grimac.checks.type.PostPredictionListener;
+import ac.grim.grimac.manager.SetbackTeleportUtil;
 import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.utils.anticheat.update.PredictionComplete;
 import ac.grim.grimac.utils.collisions.datatypes.SimpleCollisionBox;
@@ -9,6 +10,7 @@ import ac.grim.grimac.utils.data.VectorData;
 import lombok.Getter;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -44,9 +46,20 @@ public class SneakingEstimator extends GrimProcessor implements PostPredictionLi
         this.possible = possible;
     }
 
+    public void reset() {
+        sneakingPotentialHiddenVelocity = new SimpleCollisionBox();
+        possible = Collections.emptyList();
+    }
+
     @Override
     public void onPredictionComplete(final PredictionComplete predictionComplete) {
         if (!predictionComplete.isChecked()) return;
+
+        SetbackTeleportUtil setbackUtil = player.getSetbackTeleportUtil();
+        if (setbackUtil != null && setbackUtil.blockOffsets) {
+            reset();
+            return;
+        }
 
         // player.friction already includes air drag
         double trueFriction = player.friction;

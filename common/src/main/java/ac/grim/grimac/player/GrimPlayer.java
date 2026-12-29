@@ -148,7 +148,7 @@ public class GrimPlayer implements GrimUser {
     private long playerClockAtLeast = System.nanoTime();
     public double lastWasClimbing;
     public boolean canSwimHop;
-    public byte riptideSpinAttackTicks;
+    public byte riptideSpinAttackTicks = -1;
     public short powderSnowFrozenTicks;
     public boolean hasGravity = true;
     public final long joinTime = System.currentTimeMillis();

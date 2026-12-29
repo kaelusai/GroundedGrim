@@ -13,6 +13,7 @@ import ac.grim.grimac.manager.SetbackTeleportUtil;
 import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.utils.anticheat.LogUtil;
 import ac.grim.grimac.utils.collisions.datatypes.SimpleCollisionBox;
+import ac.grim.grimac.utils.data.SetBackData;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.protocol.ConnectionState;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
@@ -33,6 +34,8 @@ public class AirStuck extends Check implements PacketReceiveListener {
 
     private static final long FLOOR_ABORT_RETRY_MS = 250L;
     private static final double MAX_ELYTRA_STEP_BLOCKS = 32.0;
+    private static final double PLUGIN_TP_RESET_DIST_SQ = 0.25 * 0.25;
+    private static final double PLUGIN_TP_DROP_RESET = 0.5;
 
     private static final int MODE_GROUND = 0;
     private static final int MODE_STEP = 1;
@@ -60,6 +63,9 @@ public class AirStuck extends Check implements PacketReceiveListener {
     private volatile boolean pollCheckScheduled;
 
     private StallDebtTracker debt;
+    private BaselinePingTracker pingTracker;
+    private long pluginInFlightSinceMs;
+    private long pendingBlockSinceMs;
     private long lastFlagMs;
     private long lastStepMs;
     private boolean wasGlidingInCheck;
@@ -75,6 +81,9 @@ public class AirStuck extends Check implements PacketReceiveListener {
         enabled = loaded.enabled();
         cancelActiveTicket();
         tracker().reset(nowMs());
+        pingTracker().reset();
+        pluginInFlightSinceMs = 0L;
+        pendingBlockSinceMs = 0L;
     }
 
     @Override
@@ -91,6 +100,7 @@ public class AirStuck extends Check implements PacketReceiveListener {
 
         long now = nowMs();
         tracker().ensureInitialized(now);
+        pingTracker().sample(player.getTransactionPing(), now);
 
         if (blockingStallHits && StallExemptions.isAttackPacket(event)) {
             if (StallExemptions.isCommonExempt(player)) {
@@ -106,74 +116,108 @@ public class AirStuck extends Check implements PacketReceiveListener {
         boolean isFlying = WrapperPlayClientPlayerFlying.isFlying(type);
         boolean isTeleportConfirm = type == PacketType.Play.Client.TELEPORT_CONFIRM;
         boolean isVehicleMove = type == PacketType.Play.Client.VEHICLE_MOVE;
+        boolean inboundJustReached = false;
         if (isFlying || isTeleportConfirm || isVehicleMove) {
-            if (handleMovementOrTeleport(event, type, isFlying, isVehicleMove, now)) return;
+            int outcome = handleMovementOrTeleport(event, type, isFlying, isVehicleMove, now);
+            if (outcome < 0) return;
+            inboundJustReached = outcome > 0;
         } else {
-            tracker().recordInbound(type, now, player.lastTransactionReceived.get());
+            inboundJustReached = tracker().recordInbound(type, now, player.lastTransactionReceived.get());
         }
-
-        checkTimeout(now);
+        checkTimeout(now, inboundJustReached);
     }
 
     private void handleGlidingTransition(long now) {
         if (player.isGliding && !wasGlidingInCheck) {
             wasGlidingInCheck = true;
             cancelActiveTicket();
-            tracker().reset(now);
+            tracker().pauseAt(now);
         } else if (!player.isGliding && wasGlidingInCheck) {
             wasGlidingInCheck = false;
         }
     }
 
-    private boolean handleMovementOrTeleport(PacketReceiveEvent event, PacketTypeCommon type,
-                                             boolean isFlying, boolean isVehicleMove, long now) {
+    private int handleMovementOrTeleport(PacketReceiveEvent event, PacketTypeCommon type,
+                                         boolean isFlying, boolean isVehicleMove, long now) {
         if (player.packetStateData.lastPacketWasTeleport) {
-            cancelActiveTicket();
-            tracker().reset(now);
-            return true;
+            return handleTeleportPacket(event, isFlying, now);
         }
         if (StallExemptions.hasPendingSetbackBlock(player)) {
-            if (isFlying || isVehicleMove) {
-                tracker().recordInbound(type, now, player.lastTransactionReceived.get());
+            if (pendingBlockSinceMs == 0L) pendingBlockSinceMs = now;
+            if ((isFlying || isVehicleMove) && StallExemptions.canCountBlockedInbound(
+                    player, now, pendingBlockSinceMs, pingTracker().current(player.getTransactionPing()))) {
+                return tracker().recordInbound(type, now, player.lastTransactionReceived.get()) ? 1 : 0;
             }
-            return false;
+            return 0;
         }
+        pendingBlockSinceMs = 0L;
         if (isVehicleMove) {
             if (StallExemptions.isPlayerControlledFallingVehicle(player)) {
                 Vector3d pos = new WrapperPlayClientVehicleMove(event).getPosition();
-                if (tracker().onPosition(pos.getX(), pos.getY(), pos.getZ(), now, config())) {
-                    cancelActiveTicket();
-                }
+                if (tracker().onPosition(pos.getX(), pos.getY(), pos.getZ(), now, config())) cancelActiveTicket();
             }
-            return false;
+            return 0;
         }
         if (isFlying && !shouldSkipMovementUpdate()) {
             WrapperPlayClientPlayerFlying flying = new WrapperPlayClientPlayerFlying(event);
+            boolean reached = false;
             if (flying.hasPositionChanged()) {
                 var loc = flying.getLocation();
-                if (tracker().onPosition(loc.getX(), loc.getY(), loc.getZ(), now, config())) {
-                    cancelActiveTicket();
-                }
+                if (tracker().onPosition(loc.getX(), loc.getY(), loc.getZ(), now, config())) cancelActiveTicket();
             } else {
-                tracker().recordInbound(type, now, player.lastTransactionReceived.get());
+                reached = tracker().recordInbound(type, now, player.lastTransactionReceived.get());
             }
             tryReleaseHitLock(flying.isOnGround());
+            return reached ? 1 : 0;
         }
-        return false;
+        return 0;
     }
 
-    private void checkTimeout(long now) {
+    private int handleTeleportPacket(PacketReceiveEvent event, boolean isFlying, long now) {
+        if (isFlying && !new WrapperPlayClientPlayerFlying(event).hasPositionChanged()) return 0;
+        pluginInFlightSinceMs = 0L;
+        pendingBlockSinceMs = 0L;
         StallDebtTracker t = tracker();
-        if (!t.tryBeginSimTick(now)) return;
+        if (StallExemptions.isPositionTeleportGrimSetback(player)) {
+            t.syncAnchor(player.x, player.y, player.z);
+            return -1;
+        }
+        boolean grounded = StallDescentEngine.hasGroundSupportAt(player, player.x, player.y, player.z);
+        if (StallExemptions.isOwnDescentTarget(activeTicket, player.x, player.y, player.z) && !grounded) {
+            activeTicket = null;
+            t.syncAnchor(player.x, player.y, player.z);
+            return -1;
+        }
+        cancelActiveTicket();
+        SetbackTeleportUtil util = player.getSetbackTeleportUtil();
+        SetBackData sb = util != null ? util.getRequiredSetBack() : null;
+        if (sb == null || !t.hasAnchor() || grounded
+                || t.anchorDistanceSquared(player.x, player.y, player.z) > PLUGIN_TP_RESET_DIST_SQ
+                || player.y < t.anchorY() - PLUGIN_TP_DROP_RESET) {
+            t.reset(now);
+        } else {
+            t.syncAnchor(player.x, player.y, player.z);
+        }
+        return -1;
+    }
 
-        if (isExempt()) {
-            if (StallExemptions.isCommonExempt(player)) {
-                clearHitLockAndState(now);
-            } else {
-                cancelActiveTicket();
-                t.reset(now);
-            }
+    private void checkTimeout(long now, boolean forceEval) {
+        int baselinePing = pingTracker().current(player.getTransactionPing());
+        StallDebtTracker t = tracker();
+        if (!forceEval && !t.tryBeginSimTick(now)) return;
+
+        if (StallExemptions.isCommonExempt(player)) {
+            clearHitLockAndState(now);
             return;
+        }
+
+        if (StallExemptions.isPendingInFlightSetback(player)) {
+            if (shouldPauseForPluginTeleport(now, baselinePing)) {
+                t.pauseAt(now);
+                return;
+            }
+        } else {
+            pluginInFlightSinceMs = 0L;
         }
 
         AirStuckConfig c = config();
@@ -191,7 +235,7 @@ public class AirStuck extends Check implements PacketReceiveListener {
             return;
         }
 
-        long effectiveMaxMs = StallExemptions.effectiveMaxMs(c.maxMs(), c.maxPing(), player.getTransactionPing());
+        long effectiveMaxMs = StallExemptions.effectiveMaxMs(c.maxMs(), c.maxPing(), baselinePing);
         long debtMs = t.accrue(now, (int) Math.min(Integer.MAX_VALUE, effectiveMaxMs), player.lastTransactionSent.get());
         if (debtMs <= effectiveMaxMs) return;
         if (c.requireInboundProof() && !t.hasInboundProof()) return;
@@ -312,7 +356,8 @@ public class AirStuck extends Check implements PacketReceiveListener {
         if (lastPacket <= 0L || (System.nanoTime() - lastPacket) / 1_000_000L < freezeMs) return;
 
         long now = nowMs();
-        if (!player.inVehicle() && hasGroundSupport()) {
+        Vector3d startPos = StallExemptions.resolveDescentStart(player);
+        if (!player.inVehicle() && StallDescentEngine.hasGroundSupportAt(player, startPos.x, startPos.y, startPos.z)) {
             tracker().reset(now);
             return;
         }
@@ -326,7 +371,6 @@ public class AirStuck extends Check implements PacketReceiveListener {
             return;
         }
 
-        Vector3d startPos = StallExemptions.resolveDescentStart(player);
         DescentResult result = StallDescentEngine.findDescent(player, startPos,
                 new DescentRequest(Math.min(6.0, c.maxStepBlocks()), false, false));
         if (result.status() != DescentStatus.FOUND) return;
@@ -354,6 +398,21 @@ public class AirStuck extends Check implements PacketReceiveListener {
         clearHitLockAndState(nowMs());
     }
 
+    private boolean shouldPauseForPluginTeleport(long now, int baselinePing) {
+        SetbackTeleportUtil util = player.getSetbackTeleportUtil();
+        if (util == null || util.getRequiredSetBack() == null) {
+            cancelActiveTicket();
+            return true;
+        }
+        if (pluginInFlightSinceMs == 0L) pluginInFlightSinceMs = now;
+        boolean ownDescent = StallExemptions.isOwnDescentPending(player, activeTicket);
+        if (now - pluginInFlightSinceMs > StallExemptions.pluginPauseLimitMs(ownDescent, baselinePing)) {
+            return false;
+        }
+        if (!ownDescent) cancelActiveTicket();
+        return true;
+    }
+
     private void onFloorAborted() {
         AirStuckConfig c = config();
         long now = nowMs();
@@ -376,6 +435,8 @@ public class AirStuck extends Check implements PacketReceiveListener {
 
     private void clearHitLockAndState(long now) {
         blockingStallHits = false;
+        pluginInFlightSinceMs = 0L;
+        pendingBlockSinceMs = 0L;
         cancelActiveTicket();
         tracker().reset(now);
     }
@@ -397,6 +458,11 @@ public class AirStuck extends Check implements PacketReceiveListener {
     private StallDebtTracker tracker() {
         if (debt == null) debt = new StallDebtTracker();
         return debt;
+    }
+
+    private BaselinePingTracker pingTracker() {
+        if (pingTracker == null) pingTracker = new BaselinePingTracker();
+        return pingTracker;
     }
 
     private AirStuckConfig config() {

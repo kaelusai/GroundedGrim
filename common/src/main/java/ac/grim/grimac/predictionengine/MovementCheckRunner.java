@@ -148,6 +148,8 @@ public class MovementCheckRunner extends GrimProcessor {
                     player.clientVelocity.setX(setback.getVelocity().getX());
                     player.clientVelocity.setY(setback.getVelocity().getY());
                     player.clientVelocity.setZ(setback.getVelocity().getZ());
+                    player.lastWasClimbing = 0;
+                    player.canSwimHop = false;
                 }
             }
         }
@@ -159,6 +161,7 @@ public class MovementCheckRunner extends GrimProcessor {
         player.checkManager.getExplosionHandler().forceExempt();
         player.checkManager.getKnockbackHandler().forceExempt();
 
+        TeleportStateReset.restorePreSetback(player, update.getSetback());
         player.boundingBox = GetBoundingBox.getCollisionBoxForPlayer(player, player.x, player.y, player.z);
 
         // Manually call prediction complete to handle teleport
@@ -172,6 +175,12 @@ public class MovementCheckRunner extends GrimProcessor {
 
         player.uncertaintyHandler.lastHorizontalOffset = 0;
         player.uncertaintyHandler.lastVerticalOffset = 0;
+        var teleportData = update.getTeleportData();
+        boolean absoluteTeleport = teleportData == null
+                || (!teleportData.isRelativePos() && !teleportData.isRelativeVelocity());
+        if (absoluteTeleport && !player.inVehicle()) {
+            TeleportStateReset.resetOnAbsoluteTeleport(player);
+        }
     }
 
     private void check(PositionUpdate update) {
@@ -186,7 +195,7 @@ public class MovementCheckRunner extends GrimProcessor {
         // This is here to prevent abuse of sneaking
         // Without this, players could sneak on a flat plane to avoid velocity
         // That would be bad so this prevents it
-        if (!player.isFlying && player.isSneaking && Collisions.isAboveGround(player)) {
+        if (!player.getSetbackTeleportUtil().blockOffsets && !player.isFlying && player.isSneaking && Collisions.isAboveGround(player)) {
             // 16 - Magic number to stop people from crashing the server
             // 0.05 - Mojang's magic value that they use to calculate precision of sneaking
             // They move the position back by 0.05 blocks repeatedly until they are above ground
@@ -738,7 +747,9 @@ public class MovementCheckRunner extends GrimProcessor {
             player.isSneaking = oldSneaking;
         }
 
-        player.riptideSpinAttackTicks--;
+        if (player.riptideSpinAttackTicks >= 0) {
+            player.riptideSpinAttackTicks--;
+        }
         if (player.predictedVelocity.isTrident())
             player.riptideSpinAttackTicks = 20;
 

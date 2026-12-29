@@ -17,6 +17,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class PacketStateData {
     public boolean packetPlayerOnGround = false;
     public boolean lastPacketWasTeleport = false;
+    public boolean lastTeleportWasGrimSetback = false;
+    public boolean lastTeleportWasPlugin = false;
     public boolean cancelDuplicatePacket, lastPacketWasOnePointSeventeenDuplicate = false;
     public boolean lastTransactionPacketWasValid = false;
     public volatile @Range(from = 0, to = 8) byte lastSlotSelected;
