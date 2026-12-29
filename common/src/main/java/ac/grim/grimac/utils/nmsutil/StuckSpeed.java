@@ -27,8 +27,12 @@ public class StuckSpeed {
 
     // 0.03 hack
     public static int checkStuckSpeed(GrimPlayer player, double expand) {
-        // Use the bounding box for after the player's movement is applied
-        SimpleCollisionBox box = GetBoundingBox.getCollisionBoxForPlayer(player, player.x, player.y, player.z).expand(expand);
+        return checkStuckSpeedAt(player, player.x, player.y, player.z, expand);
+    }
+
+    public static int checkStuckSpeedAt(GrimPlayer player, double px, double py, double pz, double expand) {
+        if (player == null || player.compensatedWorld == null) return StuckSpeed.NONE.getIndex();
+        SimpleCollisionBox box = GetBoundingBox.getCollisionBoxForPlayer(player, px, py, pz).expand(expand);
 
         int minX = GrimMath.mojangFloor(box.minX);
         int minY = GrimMath.mojangFloor(box.minY);
@@ -40,17 +44,20 @@ public class StuckSpeed {
         if (player.compensatedWorld.areChunksUnloadedAt(minX, minY, minZ, maxX, maxY, maxZ))
             return StuckSpeed.NONE.getIndex();
 
-        PacketEntity riding = player.compensatedEntities.self.getRiding();
+        PacketEntity riding = player.compensatedEntities != null && player.compensatedEntities.self != null
+                ? player.compensatedEntities.self.getRiding() : null;
         boolean stuckEntityIsLiving = riding == null || riding.isLivingEntity;
         int stuckSpeedMask = StuckSpeed.NONE.getIndex();
         for (int x = minX; x <= maxX; x++) {
             for (int y = minY; y <= maxY; y++) {
                 for (int z = minZ; z <= maxZ; z++) {
                     WrappedBlockState block = player.compensatedWorld.getBlock(x, y, z);
+                    if (block == null) continue;
                     StateType blockType = block.getType();
 
                     if (blockType == StateTypes.COBWEB) {
-                        if (stuckEntityIsLiving && player.compensatedEntities.hasPotionEffect(PotionTypes.WEAVING)) {
+                        if (stuckEntityIsLiving && player.compensatedEntities != null
+                                && player.compensatedEntities.hasPotionEffect(PotionTypes.WEAVING)) {
                             stuckSpeedMask |= StuckSpeed.COBWEB_WEAVING.getIndex();
                         } else {
                             stuckSpeedMask |= StuckSpeed.COBWEB.getIndex();
@@ -61,7 +68,7 @@ public class StuckSpeed {
                         stuckSpeedMask |= StuckSpeed.SWEET_BERRY_BUSH.getIndex();
                     }
 
-                    if (blockType == StateTypes.POWDER_SNOW && x == Math.floor(player.x) && y == Math.floor(player.y) && z == Math.floor(player.z) && player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_17)) {
+                    if (blockType == StateTypes.POWDER_SNOW && x == Math.floor(px) && y == Math.floor(py) && z == Math.floor(pz) && player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_17)) {
                         stuckSpeedMask |= StuckSpeed.POWDER_SNOW.getIndex();
                     }
                 }

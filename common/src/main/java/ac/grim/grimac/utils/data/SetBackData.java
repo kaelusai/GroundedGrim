@@ -18,14 +18,21 @@ public class SetBackData {
     // TODO: Rethink when we block movements for teleports, perhaps after 10 ticks or 5 blocks?
     private boolean isPlugin;
     private int ticksComplete = 0;
+    private final long createdAtMs;
+    private PreSetbackSnapshot preSetbackSnapshot;
 
     public SetBackData(TeleportData teleportData, float xRot, float yRot, Vector3dm velocity, boolean vehicle, boolean isPlugin) {
+        this(teleportData, xRot, yRot, velocity, vehicle, isPlugin, System.currentTimeMillis());
+    }
+
+    public SetBackData(TeleportData teleportData, float xRot, float yRot, Vector3dm velocity, boolean vehicle, boolean isPlugin, long createdAtMs) {
         this.teleportData = teleportData;
         this.xRot = xRot;
         this.yRot = yRot;
         this.velocity = velocity;
         this.vehicle = vehicle;
         this.isPlugin = isPlugin;
+        this.createdAtMs = createdAtMs;
     }
 
     public void tick() {

@@ -5,6 +5,7 @@ import ac.grim.grimac.api.event.events.GrimPlayerSetbackEvent;
 import ac.grim.grimac.api.event.events.GrimTeleportEvent;
 import ac.grim.grimac.checks.GrimProcessor;
 import ac.grim.grimac.checks.impl.badpackets.BadPacketsN;
+import ac.grim.grimac.checks.impl.misc.PacketLogger;
 import ac.grim.grimac.checks.impl.movement.NoSlow;
 import ac.grim.grimac.checks.type.PostPredictionListener;
 import ac.grim.grimac.platform.api.entity.GrimEntity;
@@ -72,6 +73,8 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
     @Getter
     private SetBackData requiredSetBack = null;
     private long lastWorldResync = 0;
+    private final SetbackGravityStepper gravityStepper = new SetbackGravityStepper();
+    private PreSetbackSnapshot lastSafeSnapshot;
 
     public SetbackTeleportUtil(GrimPlayer player) {
         super(player);
@@ -101,6 +104,7 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
             if (cheatVehicleInterpolationDelay > 0) cheatVehicleInterpolationDelay = 10;
             // Teleport, let velocity be reset
             lastKnownGoodPosition = new SetbackPosWithVector(new Vector3d(player.x, player.y, player.z), afterTickFriction);
+            lastSafeSnapshot = PreSetbackSnapshot.capture(player);
         } else if (requiredSetBack == null || requiredSetBack.isComplete()) {
             cheatVehicleInterpolationDelay--;
 
@@ -111,27 +115,10 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
                 if (offset < safePositionThreshold && !noSlowDirty) {
                     lastKnownGoodPosition = new SetbackPosWithVector(
                         new Vector3d(player.x, player.y, player.z), afterTickFriction);
-                } else if (lastKnownGoodPosition != null && !player.isFlying) {
-                    Vector3d oldPos = lastKnownGoodPosition.pos;
-                    Vector3dm oldVel = lastKnownGoodPosition.vector;
-
-                    double gravity = player.compensatedEntities.self.getAttributeValue(
-                        com.github.retrooper.packetevents.protocol.attribute.Attributes.GRAVITY);
-                    double newVelY = (oldVel.getY() - gravity) * 0.98;
-
-                    // Collision-aware Y step so we don't sink through the floor while the player keeps flagging
-                    SimpleCollisionBox savedBB = player.boundingBox;
-                    player.boundingBox = GetBoundingBox.getPlayerBoundingBox(
-                        player, oldPos.getX(), oldPos.getY(), oldPos.getZ());
-                    Vector3dm collided = Collisions.collide(player, 0, newVelY, 0);
-                    player.boundingBox = savedBB;
-
-                    if (collided.getY() != newVelY) newVelY = 0;
-                    double newY = Math.max(oldPos.getY() + collided.getY(), -64);
-
-                    lastKnownGoodPosition = new SetbackPosWithVector(
-                        new Vector3d(oldPos.getX(), newY, oldPos.getZ()),
-                        new Vector3dm(oldVel.getX(), newVelY, oldVel.getZ()));
+                    lastSafeSnapshot = PreSetbackSnapshot.capture(player);
+                    gravityStepper.onValidMove(player);
+                } else if (lastKnownGoodPosition != null) {
+                    lastKnownGoodPosition = gravityStepper.stepSingleTick(player, lastKnownGoodPosition);
                 }
             }
         }
@@ -226,8 +213,8 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
         if (requiredSetBack == null) return; // Hasn't spawned
         if (player.platformPlayer != null && player.noSetbackPermission)
             return; // The player has permission to cheat
+        if (isPendingSetback()) return; // Don't spam setbacks or clobber an in-flight plugin teleport
         requiredSetBack.setPlugin(false); // The player has illegal movement, block from vanilla ac override
-        if (isPendingSetback()) return; // Don't spam setbacks
 
 
         // Only let us full resync once every five seconds to prevent unneeded bukkit load
@@ -240,17 +227,20 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
 
         Pair<VelocityData, Vector3dm> futureKb = player.checkManager.getKnockbackHandler().getFutureKnockback();
         VelocityData futureExplosion = player.checkManager.getExplosionHandler().getFutureExplosion();
+        boolean hasExternalVelocity = false;
 
         // Velocity sets
         // Don't let player reuse setback velocity
         if (futureKb.first() != null && !futureKb.first().isSetback) {
             clientVel = futureKb.second();
+            hasExternalVelocity = true;
         }
 
         // Explosion adds
         if (futureExplosion != null && (futureKb.first() == null
                 || (futureKb.first().transaction < futureExplosion.transaction && !futureKb.first().isSetback))) {
             clientVel.add(futureExplosion.vector);
+            hasExternalVelocity = true;
         }
 
         Vector3d position = lastKnownGoodPosition.pos;
@@ -287,6 +277,14 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
 
         player.boundingBox = oldBB; // reset back to the new bounding box
 
+        if (hasAcceptedSpawnTeleport && !player.isFlying) {
+            SetbackGravityStepper.StepResult stepped = gravityStepper.enforceAirSetbackChain(
+                    player, position, clientVel, System.currentTimeMillis(),
+                    hasExternalVelocity, simulateNextTickPosition);
+            position = stepped.pos();
+            clientVel = stepped.vel();
+        }
+
         if (!hasAcceptedSpawnTeleport || player.isFlying)
             clientVel = null; // if the player is flying or hasn't spawned... don't force kb
 
@@ -301,12 +299,14 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
 
     private boolean isOnGround(Vector3d position) {
         SimpleCollisionBox feet = GetBoundingBox.getBoundingBoxFromPosAndSize(player, position.getX(), position.getY(), position.getZ(), player.pose.width, 0);
+        // Probe deeper than 1.8's +1e-7 setback epsilon so grounded 1.8 setbacks still detect floor support.
+        double probe = 1e-6;
 
         List<SimpleCollisionBox> boxes = new ArrayList<>();
-        Collisions.getCollisionBoxes(player, feet.copy().expandMin(0, -Collisions.COLLISION_EPSILON, 0), boxes, false);
+        Collisions.getCollisionBoxes(player, feet.copy().expandMin(0, -probe, 0), boxes, false);
 
         for (SimpleCollisionBox box : boxes) {
-            if (box.collideY(feet, -Collisions.COLLISION_EPSILON) != -Collisions.COLLISION_EPSILON) {
+            if (box.collideY(feet, -probe) != -probe) {
                 return true;
             }
         }
@@ -359,6 +359,9 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
             int teleportId = random.nextInt() | Integer.MIN_VALUE;
             data.setPlugin(false);
             data.setOnGround(isOnGround(position));
+            if (data.getPreSetbackSnapshot() == null) {
+                data.setPreSetbackSnapshot(lastSafeSnapshot != null ? lastSafeSnapshot : PreSetbackSnapshot.capture(player));
+            }
             data.getTeleportData().setTeleportId(teleportId);
             data.getTeleportData().setTransaction(player.lastTransactionSent.get());
 
@@ -367,6 +370,9 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
                     null, data.getTeleportData().getTransaction(), RelativeFlag.YAW.or(RelativeFlag.PITCH), false, teleportId);
             // This must be done after setting the sent teleport, otherwise we lose velocity data
             requiredSetBack = data;
+            if (data.getVelocity() != null) {
+                this.lastKnownGoodPosition = new SetbackPosWithVector(position, data.getVelocity().clone());
+            }
             // Send after tracking to fix race condition
             // 26.3+ kicks for a second position before CLIENT_TICK_END, so give the injected one its own client tick
             final Object channel = player.user.getChannel();
@@ -375,6 +381,10 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
             PacketEvents.getAPI().getProtocolManager().receivePacketSilently(channel, new WrapperPlayClientPlayerPosition(new Vector3d(position.getX(), y, position.getZ()), data.isOnGround()));
             if (ownTick) PacketEvents.getAPI().getProtocolManager().receivePacketSilently(channel, new WrapperPlayClientClientTickEnd());
             PacketEvents.getAPI().getProtocolManager().sendPacketSilently(player.user.getChannel(), new WrapperPlayServerPlayerPositionAndLook(position.getX(), position.getY(), position.getZ(), 0, 0, data.getTeleportData().getFlags().getMask(), teleportId, false));
+            PacketLogger packetLogger = player.checkManager != null ? player.checkManager.getPacketLogger() : null;
+            if (packetLogger != null && packetLogger.isActive()) {
+                packetLogger.logSilentSetback(position.getX(), position.getY(), position.getZ(), data.getTeleportData().getFlags().getFullMask(), teleportId);
+            }
             // Dual fire: packet-level signal for anticheat compat (GrimTeleportEvent),
             // semantic signal for admin/observability consumers (GrimPlayerSetbackEvent).
             long now = System.currentTimeMillis();
@@ -454,6 +464,7 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
                 pendingTeleports.poll();
                 requiredSetBack.setPlugin(false);
                 if (pendingTeleports.isEmpty()) {
+                    requiredSetBack = gravityStepper.advanceIgnoredSetback(player, requiredSetBack, System.currentTimeMillis());
                     sendSetback(requiredSetBack);
                 }
                 continue;
@@ -523,12 +534,21 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
      *
      * @return Whether the player has loaded the chunk and accepted a teleport to correct movement or not
      */
+    public void resetGravityChain() {
+        gravityStepper.reset();
+        lastSafeSnapshot = null;
+    }
+
     public boolean insideUnloadedChunk() {
+        return isInsideUnloadedChunkAt(player.x, player.z);
+    }
+
+    public boolean isInsideUnloadedChunkAt(double x, double z) {
         if (!player.disableGrim && !hasAcceptedSpawnTeleport) return true;
 
         if (player.isFlying) return false;
 
-        Column column = player.compensatedWorld.getChunk(GrimMath.floor(player.x) >> 4, GrimMath.floor(player.z) >> 4);
+        Column column = player.compensatedWorld.getChunk(GrimMath.floor(x) >> 4, GrimMath.floor(z) >> 4);
 
         // If true, the player is in an unloaded chunk
         return !player.disableGrim && (column == null || column.transaction() >= player.lastTransactionReceived.get() ||
@@ -571,7 +591,14 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
         data = new TeleportData(safePosition, 0, 0, velocity, RelativeFlag.YAW.or(RelativeFlag.PITCH), transaction, teleportId);
         requiredSetBack = new SetBackData(data, player.yaw, player.pitch, null, false, plugin);
 
+        if (plugin && (lastKnownGoodPosition == null
+                || safePosition.distanceSquared(lastKnownGoodPosition.pos) > 0.25 * 0.25)) {
+            gravityStepper.reset();
+        }
         this.lastKnownGoodPosition = new SetbackPosWithVector(safePosition, new Vector3dm());
+        if (plugin) {
+            this.lastSafeSnapshot = PreSetbackSnapshot.capture(player);
+        }
 
         // Kept even after the pending queue polls the teleport. A transaction desync can lose the formal
         // accept (checkTeleportQueue's exact-transaction match), leaving lastPacketWasTeleport false, but a

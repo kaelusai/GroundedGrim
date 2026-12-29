@@ -816,7 +816,7 @@ public class PredictionEngine {
         if (hiddenSneak.minX != 0 || hiddenSneak.minZ != 0 || hiddenSneak.maxX != 0 || hiddenSneak.maxZ != 0) {
             player.uncertaintyHandler.boxMutatorScratch |= UncertaintyHandler.BOX_SNEAKING;
         }
-        ElytraUncertainty.applyHiddenSneakVelocity(box, hiddenSneak, isElytraCandidate);
+        ElytraUncertainty.applyHiddenSneakVelocity(box, hiddenSneak, player, vector, isElytraCandidate);
 
         SimpleCollisionBox rod = player.uncertaintyHandler.fishingRodPullBox;
         if (rod != null) {

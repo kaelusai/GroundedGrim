@@ -267,6 +267,24 @@ public class PointThreeEstimator {
         isPushing = false;
     }
 
+    public void resetOnTeleport() {
+        headHitter = false;
+        isNearHorizontalFlowingLiquid = false;
+        isNearVerticalFlowingLiquid = false;
+        isNearClimbable = false;
+        isNearBubbleColumn = false;
+        isNearFluid = false;
+        maxPositiveLevitation = Integer.MIN_VALUE;
+        minNegativeLevitation = Integer.MAX_VALUE;
+        isGliding = player.isGliding;
+        gravityChanged = false;
+        wasAlwaysCertain = true;
+        isPushing = false;
+        if (player.compensatedWorld != null && player.tagManager != null) {
+            endOfTickTick();
+        }
+    }
+
     private void checkNearbyBlocks(SimpleCollisionBox pointThreeBox) {
         // Reset variables
         isNearHorizontalFlowingLiquid = false;

@@ -94,22 +94,56 @@ public final class ElytraUncertainty {
     }
 
     /**
-     * Hidden sneak-edge velocity replaces a zeroed velocity rather than adding onto an
-     * already-moving glider, preventing exponential velocity doubling across ledges.
+     * Hidden sneak-edge velocity only supplies velocity that Grim missed because the edge
+     * stopped the player on the prior tick, never doubling velocity already present in the candidate.
      */
     public static void applyHiddenSneakVelocity(SimpleCollisionBox box, SimpleCollisionBox hiddenSneak,
                                                 boolean isElytraCandidate) {
+        applyHiddenSneakVelocity(box, hiddenSneak, null, null, isElytraCandidate);
+    }
+
+    public static void applyHiddenSneakVelocity(SimpleCollisionBox box, SimpleCollisionBox hiddenSneak,
+                                                GrimPlayer player, VectorData vector, boolean isElytraCandidate) {
         if (isElytraCandidate) {
             if (hiddenSneak.minX < 0) box.minX = Math.min(box.minX, hiddenSneak.minX * ELYTRA_DRAG_HORIZONTAL);
             if (hiddenSneak.minZ < 0) box.minZ = Math.min(box.minZ, hiddenSneak.minZ * ELYTRA_DRAG_HORIZONTAL);
             if (hiddenSneak.maxX > 0) box.maxX = Math.max(box.maxX, hiddenSneak.maxX * ELYTRA_DRAG_HORIZONTAL);
             if (hiddenSneak.maxZ > 0) box.maxZ = Math.max(box.maxZ, hiddenSneak.maxZ * ELYTRA_DRAG_HORIZONTAL);
-        } else {
-            box.minX += hiddenSneak.minX;
-            box.minZ += hiddenSneak.minZ;
-            box.maxX += hiddenSneak.maxX;
-            box.maxZ += hiddenSneak.maxZ;
+            return;
         }
+        if (vector != null && vector.isKnockback()) {
+            return;
+        }
+
+        double knownMinX = 0.0;
+        double knownMaxX = 0.0;
+        double knownMinZ = 0.0;
+        double knownMaxZ = 0.0;
+        if (player != null) {
+            if (vector != null && vector.isZeroPointZeroThree()) {
+                double termH = player.uncertaintyHandler != null
+                        ? player.uncertaintyHandler.boxTermScratch[UncertaintyHandler.TERM_POINT_THREE_H] : 0.0;
+                double v003 = Math.max(0.0, termH - player.getMovementThreshold());
+                knownMinX = -v003;
+                knownMaxX = v003;
+                knownMinZ = -v003;
+                knownMaxZ = v003;
+            } else if (player.startTickClientVel != null) {
+                double fluidX = player.baseTickApplied != null ? player.baseTickApplied.getX() : 0.0;
+                double fluidZ = player.baseTickApplied != null ? player.baseTickApplied.getZ() : 0.0;
+                double baseX = player.startTickClientVel.getX() - fluidX;
+                double baseZ = player.startTickClientVel.getZ() - fluidZ;
+                knownMinX = Math.min(0.0, baseX);
+                knownMaxX = Math.max(0.0, baseX);
+                knownMinZ = Math.min(0.0, baseZ);
+                knownMaxZ = Math.max(0.0, baseZ);
+            }
+        }
+
+        if (hiddenSneak.minX < 0) box.minX += Math.min(0.0, hiddenSneak.minX - knownMinX);
+        if (hiddenSneak.minZ < 0) box.minZ += Math.min(0.0, hiddenSneak.minZ - knownMinZ);
+        if (hiddenSneak.maxX > 0) box.maxX += Math.max(0.0, hiddenSneak.maxX - knownMaxX);
+        if (hiddenSneak.maxZ > 0) box.maxZ += Math.max(0.0, hiddenSneak.maxZ - knownMaxZ);
     }
 
     // Applied in reduceOffset instead of the velocity box so toggle leniency never feeds clientVelocity.

@@ -181,6 +181,7 @@ public class PacketPlayerRespawn extends PacketListenerAbstract {
             // Also invalidate previous positions
             player.getSetbackTeleportUtil().hasAcceptedSpawnTeleport = false;
             player.getSetbackTeleportUtil().lastKnownGoodPosition = null;
+            player.getSetbackTeleportUtil().resetGravityChain();
             player.compensatedWorld.clearBlockBreakTarget();
             if (player.checkManager != null) {
                 AirStuck airStuck = player.checkManager.get(AirStuck.class);

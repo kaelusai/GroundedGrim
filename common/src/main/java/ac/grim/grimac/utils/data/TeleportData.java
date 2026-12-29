@@ -60,27 +60,38 @@ public class TeleportData {
             }
         }
 
-        if (velocity != null && isStupidTeleportSystem) {
-            // WHAT WAS MOJANG THINKING MAKING TELEPORTS A REPLACEMENT PACKET FOR EXPLOSION VELOCITY /s
-            if (isRelativeDeltaX()) {
-                vector.setX(vector.getX() + velocity.getX());
-            } else {
-                vector.setX(velocity.getX());
-            }
+        if (isStupidTeleportSystem) {
+            if (velocity != null) {
+                // WHAT WAS MOJANG THINKING MAKING TELEPORTS A REPLACEMENT PACKET FOR EXPLOSION VELOCITY /s
+                if (isRelativeDeltaX()) {
+                    vector.setX(vector.getX() + velocity.getX());
+                } else {
+                    vector.setX(velocity.getX());
+                }
 
-            if (isRelativeDeltaY()) {
-                vector.setY(vector.getY() + velocity.getY());
-            } else {
-                vector.setY(velocity.getY());
-                // Is this correct? Don't know don't care.
-                player.lastWasClimbing = 0; // Vertical movement reset
-                player.canSwimHop = false; // Vertical movement reset
-            }
+                if (isRelativeDeltaY()) {
+                    vector.setY(vector.getY() + velocity.getY());
+                } else {
+                    vector.setY(velocity.getY());
+                    // Is this correct? Don't know don't care.
+                    player.lastWasClimbing = 0; // Vertical movement reset
+                    player.canSwimHop = false; // Vertical movement reset
+                }
 
-            if (isRelativeDeltaZ()) {
-                vector.setZ(vector.getZ() + velocity.getZ());
+                if (isRelativeDeltaZ()) {
+                    vector.setZ(vector.getZ() + velocity.getZ());
+                } else {
+                    vector.setZ(velocity.getZ());
+                }
             } else {
-                vector.setZ(velocity.getZ());
+                // Grim setbacks on 1.21.2+ encode zero delta movement with absolute delta flags.
+                if (!isRelativeDeltaX()) vector.setX(0);
+                if (!isRelativeDeltaY()) {
+                    vector.setY(0);
+                    player.lastWasClimbing = 0;
+                    player.canSwimHop = false;
+                }
+                if (!isRelativeDeltaZ()) vector.setZ(0);
             }
         }
     }

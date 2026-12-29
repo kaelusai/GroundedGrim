@@ -524,7 +524,7 @@ public class CheckManagerListener extends PacketListenerAbstract {
 
             Vector3d position = VectorUtils.clampVector(teleportConfirm.getX(), teleportConfirm.getY(), teleportConfirm.getZ());
             teleportData = player.getSetbackTeleportUtil().checkTeleportQueue(position.getX(), position.getY(), position.getZ(), teleportConfirm.getYaw(), teleportConfirm.getPitch());
-            player.packetStateData.lastPacketWasTeleport = teleportData.isTeleport();
+            recordTeleportFlags(player, teleportData);
         }
 
         boolean isFlying = WrapperPlayClientPlayerFlying.isFlying(event.getPacketType());
@@ -538,7 +538,7 @@ public class CheckManagerListener extends PacketListenerAbstract {
             Vector3d position = VectorUtils.clampVector(location.getPosition());
             // Teleports must be POS LOOK
             teleportData = !TELEPORT_CONTAINS_POSITION && flying.hasPositionChanged() && flying.hasRotationChanged() ? player.getSetbackTeleportUtil().checkTeleportQueue(position.getX(), position.getY(), position.getZ(), location.getYaw(), location.getPitch()) : new TeleportAcceptData();
-            player.packetStateData.lastPacketWasTeleport = teleportData.isTeleport();
+            recordTeleportFlags(player, teleportData);
 
             player.freezeDetector.onFlyingPacket();
 
@@ -579,7 +579,7 @@ public class CheckManagerListener extends PacketListenerAbstract {
         if (event.isCancelled() && (teleportConfirm != null || isFlying || event.getPacketType() == PacketType.Play.Client.VEHICLE_MOVE)) {
             player.packetStateData.cancelDuplicatePacket = false;
             player.packetStateData.lastPacketWasOnePointSeventeenDuplicate = false;
-            player.packetStateData.lastPacketWasTeleport = false;
+            clearTeleportFlags(player);
             logCancelled(player, event);
             return;
         }
@@ -741,7 +741,7 @@ public class CheckManagerListener extends PacketListenerAbstract {
 
         // Finally, remove the packet state variables on this packet
         player.packetStateData.lastPacketWasOnePointSeventeenDuplicate = false;
-        player.packetStateData.lastPacketWasTeleport = false;
+        clearTeleportFlags(player);
     }
 
     @Override
@@ -839,13 +839,30 @@ public class CheckManagerListener extends PacketListenerAbstract {
         }
     }
 
+    private static void recordTeleportFlags(GrimPlayer player, TeleportAcceptData teleportData) {
+        boolean isTp = teleportData.isTeleport();
+        SetBackData setback = teleportData.getSetback();
+        player.packetStateData.lastPacketWasTeleport = isTp;
+        player.packetStateData.lastTeleportWasGrimSetback = isTp && setback != null && !setback.isPlugin();
+        player.packetStateData.lastTeleportWasPlugin = isTp && (setback == null || setback.isPlugin());
+    }
+
+    private static void clearTeleportFlags(GrimPlayer player) {
+        player.packetStateData.lastPacketWasTeleport = false;
+        player.packetStateData.lastTeleportWasGrimSetback = false;
+        player.packetStateData.lastTeleportWasPlugin = false;
+    }
+
     private static void handleFlying(GrimPlayer player, double x, double y, double z, float yaw, float pitch, boolean hasPosition, boolean hasLook, boolean onGround, @NotNull TeleportAcceptData teleportData) {
         Objects.requireNonNull(player, "player");
         Objects.requireNonNull(teleportData, "teleportData");
 
         long now = System.currentTimeMillis();
+        var setbackUtil = player.getSetbackTeleportUtil();
+        boolean pendingSetbackOrBlock = setbackUtil.blockOffsets
+                || (setbackUtil.getRequiredSetBack() != null && !setbackUtil.getRequiredSetBack().isComplete());
 
-        if (!hasPosition) {
+        if (!hasPosition && !pendingSetbackOrBlock) {
             // This may need to be secured later, although nothing that is very important relies on this
             // 1.8 ghost clients can't abuse this anyway
             player.uncertaintyHandler.lastPointThree.reset();
@@ -874,7 +891,7 @@ public class CheckManagerListener extends PacketListenerAbstract {
 
         // This stupid mechanic has been measured with 0.03403409022229198 y velocity... DAMN IT MOJANG, use 0.06 to be safe...
         // Rotation responses (ClientboundPlayerRotationPacket) always carry onGround=false, ignore them
-        if (!hasPosition && !player.packetStateData.lastPacketWasTeleport
+        if (!hasPosition && !player.packetStateData.lastPacketWasTeleport && !pendingSetbackOrBlock
                 && onGround != player.packetStateData.packetPlayerOnGround && !player.inVehicle()) {
             // Check for blocks within 0.03 of the player's position before allowing ground to be true - if 0.03
             // Cannot use collisions like normal because stepping messes it up :(
@@ -893,7 +910,7 @@ public class CheckManagerListener extends PacketListenerAbstract {
             }
         }
 
-        if (!player.packetStateData.lastPacketWasTeleport) {
+        if (!player.packetStateData.lastPacketWasTeleport && !pendingSetbackOrBlock) {
             player.packetStateData.packetPlayerOnGround = onGround;
         }
 

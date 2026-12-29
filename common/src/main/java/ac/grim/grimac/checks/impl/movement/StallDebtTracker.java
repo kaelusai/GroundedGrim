@@ -54,28 +54,31 @@ public final class StallDebtTracker {
         long dt = Math.max(0L, now - lastTickMs);
         stallDebtMs = Math.min((long) maxMs * 2L, stallDebtMs + dt);
         stallDebtMs = Math.max(0L, stallDebtMs - moveCreditMs);
-        lastRealMoveMs = now;
         lastTickMs = now;
         if (stallDebtMs == 0L) {
+            lastRealMoveMs = now;
             inboundTicksDuringStall = 0;
             lastInboundTickMs = 0L;
             stallTxArmed = false;
             hadActiveStall = false;
+        } else if (Math.abs(dy) >= 0.05) {
+            lastRealMoveMs = now;
         }
         setAnchor(x, y, z);
-        return true;
+        return stallDebtMs == 0L || dy < -0.5;
     }
 
-    public void recordInbound(PacketTypeCommon type, long now, int lastTxReceived) {
-        if (now - lastRealMoveMs < INBOUND_STEP_MS) return;
-        if (inboundTicksDuringStall > 0 && now - lastInboundTickMs < INBOUND_STEP_MS) return;
+    public boolean recordInbound(PacketTypeCommon type, long now, int lastTxReceived) {
+        if (now - lastRealMoveMs < INBOUND_STEP_MS) return false;
+        if (inboundTicksDuringStall > 0 && now - lastInboundTickMs < INBOUND_STEP_MS) return false;
         if (stallTxArmed
                 && (type == PacketType.Play.Client.PONG || type == PacketType.Play.Client.WINDOW_CONFIRMATION)
                 && lastTxReceived < stallStartTx) {
-            return;
+            return false;
         }
         inboundTicksDuringStall++;
         lastInboundTickMs = now;
+        return inboundTicksDuringStall == REQUIRED_INBOUND_TICKS;
     }
 
     public void pauseAt(long now) {
@@ -107,6 +110,25 @@ public final class StallDebtTracker {
 
     public void markActiveStall() {
         hadActiveStall = true;
+    }
+
+    public boolean hasAnchor() {
+        return hasAnchor;
+    }
+
+    public double anchorY() {
+        return anchorY;
+    }
+
+    public double anchorDistanceSquared(double x, double y, double z) {
+        double dx = x - anchorX;
+        double dy = y - anchorY;
+        double dz = z - anchorZ;
+        return dx * dx + dy * dy + dz * dz;
+    }
+
+    public void syncAnchor(double x, double y, double z) {
+        setAnchor(x, y, z);
     }
 
     public void reset(long now) {
