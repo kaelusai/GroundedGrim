@@ -128,7 +128,7 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
         return player.lastTransactionReceived.get() > lastWrite[slot];
     }
 
-    private boolean isServerChangeInFlight(int slot) {
+    public boolean isServerChangeInFlight(int slot) {
         Integer transaction = serverIsCurrentlyProcessingThesePredictions.get(slot);
         // <= because received is bumped before that transaction's tasks write the slot, so wait one more answered ping
         return transaction != null && player.lastTransactionReceived.get() <= transaction;

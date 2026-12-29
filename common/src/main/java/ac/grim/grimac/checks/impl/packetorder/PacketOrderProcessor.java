@@ -75,7 +75,7 @@ public final class PacketOrderProcessor extends GrimProcessor implements PacketR
             switch (new WrapperPlayClientPlayerDigging(event).getAction()) {
                 case SWAP_ITEM_WITH_OFFHAND -> swapping = true;
                 case DROP_ITEM, DROP_ITEM_STACK -> dropping = true;
-                case RELEASE_USE_ITEM -> releasing = true;
+                case RELEASE_USE_ITEM, CANCEL_USE_ITEM -> releasing = true;
                 case CANCELLED_DIGGING -> digging |= !teleported;
                 case FINISHED_DIGGING, START_DIGGING -> {
                     digging = true;

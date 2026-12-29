@@ -24,19 +24,26 @@ public class ItemUseSprint extends Check implements PostPredictionListener {
 
     @Override
     public void onPredictionComplete(final PredictionComplete predictionComplete) {
-        if (player.packetStateData.isSlowedByUsingItem()) {
-            if (!player.wasTouchingWater || player.getClientVersion().isOlderThan(ClientVersion.V_1_13)) {
-                flaggedLastTick = false;
-                return;
-            }
+        if (!predictionComplete.isChecked()) return;
 
-            if (player.isSprinting) {
-                if (flaggedLastTick) flagWithSetback();
-                flaggedLastTick = true;
-            } else {
-                reward();
-                flaggedLastTick = false;
-            }
+        if (!player.packetStateData.isSlowedByUsingItem()) {
+            flaggedLastTick = false;
+            return;
+        }
+
+        if (player.inVehicle() || player.isGliding || player.isSwimming
+                || ((player.wasTouchingWater || player.wasWasTouchingWater)
+                        && player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_13))) {
+            flaggedLastTick = false;
+            return;
+        }
+
+        if (player.isSprinting) {
+            if (flaggedLastTick) flagWithSetback();
+            flaggedLastTick = true;
+        } else {
+            reward();
+            flaggedLastTick = false;
         }
     }
 }

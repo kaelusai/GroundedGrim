@@ -15,7 +15,7 @@ import com.github.retrooper.packetevents.protocol.player.InteractionHand;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-@CheckData(name = "NoSlow", stableKey = "grim.movement.noslow", description = "Was not slowed while using an item", setback = 5)
+@CheckData(name = "NoSlow", stableKey = "grim.movement.noslow", description = "Was not slowed while using an item", setback = 1)
 public class NoSlow extends Check implements PostPredictionListener {
     private static final Verbose V = Verbose.of(
             "eff={offset} gain={stdnum} r={stdnum} buf={stdnum} item={item} hand={hand}");
@@ -28,7 +28,7 @@ public class NoSlow extends Check implements PostPredictionListener {
     private static final double CLEAN_DECAY = 0.05;
     private static final double UNSLOWED_DECAY = 0.10;
     private static final double RESET_BUFFER_CLAMP = 0.8;
-    private static final int FLAG_COOLDOWN_TICKS = 4;
+    private static final int FLAG_COOLDOWN_TICKS = 3;
     private static final double LEGACY_DEFAULT_GAIN = 0.0784;
 
     // Read by PacketPlayerDigging.

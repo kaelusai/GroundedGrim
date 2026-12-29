@@ -128,7 +128,7 @@ NoSlow:
     # Konsekwentnie wykrywa odchylenia o 0.03-0.2 przy włączonym NoSlow.
     threshold: 0.001
     # Szybkie cofnięcie przy pierwszym użyciu przedmiotu, aby usunąć przewagę dawaną przez NoSlow.
-    setbackvl: 5
+    setbackvl: 1
     # Spadek naruszeń, gdy gracz używa przedmiotu I jest przez niego spowalniany.
     decay: 0.05
 

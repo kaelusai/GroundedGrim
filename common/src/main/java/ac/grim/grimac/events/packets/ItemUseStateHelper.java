@@ -16,6 +16,8 @@ import java.util.concurrent.ScheduledFuture;
 final class ItemUseStateHelper {
     static final int DEFAULT_META_USE_TIMEOUT_MS = 1000;
     static final int DEFAULT_ANTI_STICK_TIMEOUT_MS = 1000;
+    static final int ADAPTIVE_META_TIMEOUT_MIN_MS = 100;
+    static final int ADAPTIVE_META_TIMEOUT_MAX_MS = 250;
 
     private static volatile int metaUseTimeoutMs = DEFAULT_META_USE_TIMEOUT_MS;
     private static volatile int antiStickTimeoutMs = DEFAULT_ANTI_STICK_TIMEOUT_MS;
@@ -42,8 +44,20 @@ final class ItemUseStateHelper {
     static boolean isHandEmptyForMetaGate(@NotNull GrimPlayer player, @NotNull InteractionHand hand) {
         if (!player.inventory.isPacketInventoryActive) return false;
         if (player.inventory.isClientClaimedEmpty(hand)) return false;
+        if (player.inventory.isServerChangeInFlight(hand)) return false;
         ItemStack item = player.inventory.getItemInHand(hand);
         return item == null || item.isEmpty();
+    }
+
+    static int resolveMetaUseTimeoutMs(@NotNull GrimPlayer player, @NotNull InteractionHand hand, int slotAtMeta) {
+        int configured = metaUseTimeoutMs;
+        if (configured <= 0) return 0;
+        if (!player.packetStateData.hasUnreleasedClientUse(hand, slotAtMeta)) {
+            return configured;
+        }
+        int pingMs = Math.max(0, player.getTransactionPing());
+        int adaptive = Math.max(ADAPTIVE_META_TIMEOUT_MIN_MS, Math.min(ADAPTIVE_META_TIMEOUT_MAX_MS, pingMs / 2 + 50));
+        return Math.min(configured, adaptive);
     }
 
     static void scheduleMetaUseTimeout(
@@ -54,7 +68,7 @@ final class ItemUseStateHelper {
             int seq,
             int slotAtMeta
     ) {
-        int timeoutMs = metaUseTimeoutMs;
+        int timeoutMs = resolveMetaUseTimeoutMs(player, hand, slotAtMeta);
         if (timeoutMs <= 0) return;
 
         ScheduledFuture<?> future = player.scheduleNettyTaskInMs(() -> {

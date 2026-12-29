@@ -1003,27 +1003,31 @@ public class PredictionEngine {
         }
 
         InputTransformer<?> inputTransformer = InputTransformer.getTransformer(player);
+        final boolean baseSlowedByUsingItem = player.packetStateData.isSlowedByUsingItem();
+        final boolean baseSlowMovement = player.isSlowMovement;
         for (int loopSlowed = 0; loopSlowed <= 1; loopSlowed++) {
+            final boolean slowMovement = baseSlowMovement ^ (loopSlowed == 1);
             // Loop twice for the using item status if the player is using a trident
             // (Or in the future mojang desync's with another item and we can't be sure)
             //
             // I tried using delays, vertical collision detection, and other methods for sneaking
             // But nothing works as well as brute force
             for (int loopUsingItem = 0; loopUsingItem <= 1; loopUsingItem++) {
+                final boolean slowedByUsingItem = baseSlowedByUsingItem ^ (loopUsingItem == 1);
                 for (VectorData possibleLastTickOutput : possibleVectors) {
                     // Only do this when there is tick skipping (unless we want to allow cheating)
                     if (loopSlowed == 1 && !possibleLastTickOutput.isZeroPointZeroThree() && player.isForceSlowMovement())
                         continue;
                     for (int strafe = strafeMin; strafe <= strafeMax; strafe++) {
                         for (int forward = forwardMin; forward <= forwardMax; forward++) {
-                            Input input = inputTransformer.transformInputsToVector(player, strafe, 0, forward);
+                            Input input = inputTransformer.transformInputsToVector(player, strafe, forward, slowedByUsingItem, slowMovement);
                             VectorData result = new VectorData(possibleLastTickOutput.vector.clone()
                                     .add(inputTransformer.getMovementResultFromInput(player, input, speed, player.yaw)),
                                     possibleLastTickOutput, VectorData.VectorType.InputResult);
                             result.input = input.vector();
                             result.rawStrafe = (byte) strafe;
                             result.rawForward = (byte) forward;
-                            result.slowMovement = player.isSlowMovement;
+                            result.slowMovement = slowMovement;
                             result.hasInput = true;
 
                             if (!doStuckSpeed) {
@@ -1047,13 +1051,7 @@ public class PredictionEngine {
                         }
                     }
                 }
-
-                player.packetStateData.setSlowedByUsingItem(!player.packetStateData.isSlowedByUsingItem());
             }
-            // TODO: Secure this? Do we care about minor 1.9-1.18.1 (not 1.18.2+!) bypasses that no client exploits yet?
-            // I personally don't care because 1.8 and 1.18.2 are much more popular than any weird version
-            // Who would notice a tick of non-slow movement when netcode is so terrible that it just looks normal
-            player.isSlowMovement = !player.isSlowMovement;
         }
     }
 

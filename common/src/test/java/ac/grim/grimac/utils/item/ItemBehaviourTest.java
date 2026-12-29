@@ -169,7 +169,7 @@ class ItemBehaviourTest {
     }
 
     @Test
-    void legacyBowCanUseWorksFor18ClientsOnly() {
+    void bowCanUseWorksAcrossLegacyAndModernClients() {
         when(PacketEvents.getAPI().getServerManager().getVersion()).thenReturn(ServerVersion.V_1_21_4);
         when(player.getClientVersion()).thenReturn(ClientVersion.V_1_8);
 
@@ -192,11 +192,12 @@ class ItemBehaviourTest {
         when(inventory.countArrows()).thenReturn(0);
         assertTrue(canUse(bow));
 
-        // 1.9+ clients rely on server metadata, not LegacyItem bow prediction
         player.gamemode = GameMode.SURVIVAL;
-        when(inventory.countArrows()).thenReturn(64);
         when(player.getClientVersion()).thenReturn(ClientVersion.V_1_9);
+        when(inventory.countArrows()).thenReturn(1);
         assertFalse(canUse(bow));
+        when(inventory.countArrows()).thenReturn(64);
+        assertTrue(canUse(bow));
     }
 
     private boolean canUse(ItemStack item) {

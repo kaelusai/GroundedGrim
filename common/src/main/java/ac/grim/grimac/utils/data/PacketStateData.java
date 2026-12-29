@@ -41,6 +41,8 @@ public class PacketStateData {
     public ItemType lastSentOffHandType;
     private volatile @Nullable ScheduledFuture<?> pendingMetaTimeoutFuture;
     private volatile @Nullable ScheduledFuture<?> pendingUseAntiStickFuture;
+    // -1 = none, 0..8 = MAIN_HAND at slot, 9 = OFF_HAND
+    private volatile int unreleasedUseState = -1;
     // The ping the server's last gliding change was applied on. It went out in front of that packet
     public int glidingChangeTransaction = Integer.MIN_VALUE;
     public boolean receivedSteerVehicle = false;
@@ -124,8 +126,29 @@ public class PacketStateData {
         }
     }
 
+    public void markClientUseAttempt(@NotNull InteractionHand hand) {
+        unreleasedUseState = hand == InteractionHand.OFF_HAND ? 9 : lastSlotSelected;
+    }
+
+    public void clearClientUseAttempt() {
+        unreleasedUseState = -1;
+    }
+
+    public void clearMainHandClientUseAttempt() {
+        int state = unreleasedUseState;
+        if (state >= 0 && state <= 8) {
+            unreleasedUseState = -1;
+        }
+    }
+
+    public boolean hasUnreleasedClientUse(@NotNull InteractionHand hand, int slotAtMeta) {
+        int state = unreleasedUseState;
+        return hand == InteractionHand.OFF_HAND ? state == 9 : state == slotAtMeta;
+    }
+
     public void resetItemUseState() {
         setSlowedByUsingItem(false);
+        clearClientUseAttempt();
         nextMetaUseSeq();
         nextClientUseSeq();
     }

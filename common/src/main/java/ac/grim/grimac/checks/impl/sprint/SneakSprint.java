@@ -39,7 +39,7 @@ public class SneakSprint extends Check implements PostPredictionListener {
                 return;
             }
 
-            if (!player.wasTouchingWater || version.isOlderThan(ClientVersion.V_1_13)) {
+            if (player.wasTouchingWater && version.isNewerThanOrEquals(ClientVersion.V_1_13)) {
                 return;
             }
 

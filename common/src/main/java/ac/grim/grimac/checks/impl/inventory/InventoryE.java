@@ -7,6 +7,7 @@ import ac.grim.grimac.player.GrimPlayer;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.event.PacketSendEvent;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerHeldItemChange;
 
 @CheckData(name = "InventoryE", setback = 3, description = "Sent a held item change packet while inventory is open")
 public class InventoryE extends InventoryCheck implements PacketSendListener {
@@ -21,6 +22,7 @@ public class InventoryE extends InventoryCheck implements PacketSendListener {
         super.onPacketReceive(event);
 
         if (event.getPacketType() == PacketType.Play.Client.HELD_ITEM_CHANGE) {
+            if (event.isCancelled()) return;
             // It is not possible to change hotbar slots with held item change while the inventory is open
             // A container click packet would be sent instead
             if (player.hasInventoryOpen) {
@@ -31,6 +33,9 @@ public class InventoryE extends InventoryCheck implements PacketSendListener {
                         event.setCancelled(true);
                         player.onPacketCancel();
                         player.inventory.needResend = true;
+                        if (player.user != null) {
+                            player.user.sendPacket(new WrapperPlayServerHeldItemChange(player.packetStateData.lastSlotSelected));
+                        }
                     }
                     if (!isNoSetbackPermission()) {
                         closeInventory();

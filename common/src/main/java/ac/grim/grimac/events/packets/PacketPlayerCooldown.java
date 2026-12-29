@@ -22,19 +22,22 @@ public class PacketPlayerCooldown extends PacketListenerAbstract {
         GrimPlayer player = GrimAPI.INSTANCE.getPlayerDataManager().getPlayer(event.getUser());
         if (player == null) return;
 
-        int lastTransactionSent = player.lastTransactionSent.get();
+        player.sendTransaction();
+        int preTransaction = player.lastTransactionSent.get();
+        int postTransaction = preTransaction + 1;
 
         if (cooldown.getCooldownTicks() == 0) { // for removing the cooldown
-            player.latencyUtils.addRealTimeTask(lastTransactionSent + 1,
+            player.latencyUtils.addRealTimeTask(postTransaction,
                     () -> player.checkManager.getCompensatedCooldown().removeCooldown(cooldown.getCooldownGroup()));
         } else { // Not for removing the cooldown
-            player.latencyUtils.addRealTimeTask(lastTransactionSent,
+            player.latencyUtils.addRealTimeTask(preTransaction,
                     () -> player.checkManager.getCompensatedCooldown().addCooldown(
                             cooldown.getCooldownGroup(),
                             cooldown.getCooldownTicks(),
-                            lastTransactionSent
+                            postTransaction
                     )
             );
         }
+        event.getTasksAfterSend().add(player::sendTransaction);
     }
 }

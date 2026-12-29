@@ -155,10 +155,12 @@ class NoSlowTest {
     @Test
     void flagCooldownPreventsEveryTickSpam() {
         stubFlagBehavior(false);
-        // Tick 1: 0.85, Tick 2: 1.70 (flag #1, cooldown=4), Ticks 3-5: suppressed, Tick 6: flag #2
-        for (int tick = 0; tick < 6; tick++) {
+        // Tick 1: 0.85, Tick 2: 1.70 (flag #1, cooldown=3), Ticks 3-4: suppressed, Tick 5: flag #2
+        for (int tick = 0; tick < 4; tick++) {
             tickMovement(0.0784, 0.0784);
         }
+        assertEquals(1, flagCount);
+        tickMovement(0.0784, 0.0784);
         assertEquals(2, flagCount);
     }
 

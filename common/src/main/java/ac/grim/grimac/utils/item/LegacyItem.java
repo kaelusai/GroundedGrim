@@ -71,7 +71,7 @@ public class LegacyItem extends ItemBehaviour {
         }
 
         if (material == ItemTypes.BOW) {
-            return canUseLegacyBow(item, clientVersion, player);
+            return BowItem.INSTANCE.canUse(item, world, player, hand);
         }
 
         if (material == ItemTypes.CROSSBOW) {
@@ -132,19 +132,5 @@ public class LegacyItem extends ItemBehaviour {
 
         return material.hasAttribute(ItemTypes.ItemAttribute.EDIBLE)
                 && ((player.platformPlayer != null && player.food < 20) || player.gamemode == GameMode.CREATIVE);
-    }
-
-    private static boolean canUseLegacyBow(ItemStack bow, ClientVersion clientVersion, GrimPlayer player) {
-        if (clientVersion.isNewerThan(ClientVersion.V_1_8)) {
-            return false;
-        }
-        if (player.gamemode == GameMode.CREATIVE) {
-            return true;
-        }
-        int arrowCount = player.inventory.countArrows();
-        if (bow.getEnchantmentLevel(EnchantmentTypes.INFINITY_ARROWS) > 0) {
-            return arrowCount >= 1;
-        }
-        return arrowCount >= 2;
     }
 }

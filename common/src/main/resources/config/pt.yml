@@ -130,7 +130,7 @@ NoSlow:
     # Em 0.03-0.2 detecta com consistência.
     threshold: 0.001
     # Recuo imediato para inibir as vantagens rapidamente.
-    setbackvl: 5
+    setbackvl: 1
     # Decai quando o jogador usa um item e é efetivamente desacelerado.
     decay: 0.05
 
