@@ -137,12 +137,13 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
     /**
      * Checks that the specified slot is in sync with the server's and resyncs if needed.
      * @param slot the slot to check
+     * @return true if the slot differed from the server's inventory and requires a refresh
      */
-    private void checkThatBukkitIsSynced(int slot) {
+    private boolean checkThatBukkitIsSynced(int slot) {
         // The player isn't fully logged in yet, don't bother checking
-        if (player.platformPlayer == null) return;
+        if (player.platformPlayer == null) return false;
         // We aren't tracking the player's inventory, so don't bother
-        if (!player.inventory.isPacketInventoryActive) return;
+        if (!player.inventory.isPacketInventoryActive) return false;
 
         // Bukkit uses different slot ID's to vanilla
         int bukkitSlot = getBukkitSlot(slot); // 8 -> 39, should be 36
@@ -152,13 +153,13 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
             ItemStack serverside = player.platformPlayer.getInventory().getStackForSync(bukkitSlot, slot, existing);
 
             if (existing.getType() != serverside.getType() || existing.getAmount() != serverside.getAmount()) {
-                GrimAPI.INSTANCE.getScheduler().getEntityScheduler().execute(player.platformPlayer, GrimAPI.INSTANCE.getGrimPlugin(),
-                        () -> player.platformPlayer.updateInventory(), null, 0);
                 setItem(slot, serverside);
                 // The server's own inventory can be ahead of what it has sent, only a transaction sent from here on tells
                 lastWrite[slot] = player.lastTransactionSent.get();
+                return true;
             }
         }
+        return false;
     }
 
     public static int getBukkitSlot(int storageSlot) {
@@ -190,20 +191,41 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
 
         // Loop all slot changes the client has predicted and check that the server has accepted them
         int tickID = currentTick();
-        for (Iterator<Map.Entry<Integer, Integer>> it = pendingFinalizedSlot.entrySet().iterator(); it.hasNext(); ) {
-            Map.Entry<Integer, Integer> entry = it.next();
-            // If x ticks have passed, check the slot is equal to the server slot and remove
-            if (entry.getValue() <= tickID) {
-                // Not while a change the server sent for this slot hasn't reached the client, at high ping the
-                // resend would be just as stale. Keep the check until the client has that change, but at most
-                // 40 ticks (about 2 s) past its due tick, then check as before
-                if (isServerChangeInFlight(entry.getKey()) && tickID - entry.getValue() < 40) continue;
-                checkThatBukkitIsSynced(entry.getKey());
-                // Only this entry: a check setItem queued meanwhile, or the follow-up check a correction's own
-                // setItem queues 5 ticks later, is a check of its own
-                pendingFinalizedSlot.remove(entry.getKey(), entry.getValue());
+        boolean needsRefresh = false;
+        try {
+            for (Iterator<Map.Entry<Integer, Integer>> it = pendingFinalizedSlot.entrySet().iterator(); it.hasNext(); ) {
+                Map.Entry<Integer, Integer> entry = it.next();
+                // If x ticks have passed, check the slot is equal to the server slot and remove
+                if (entry.getValue() <= tickID) {
+                    // Not while a change the server sent for this slot hasn't reached the client, at high ping the
+                    // resend would be just as stale. Keep the check until the client has that change, but at most
+                    // 40 ticks (about 2 s) past its due tick, then check as before
+                    if (isServerChangeInFlight(entry.getKey()) && tickID - entry.getValue() < 40) continue;
+                    needsRefresh |= checkThatBukkitIsSynced(entry.getKey());
+                    // Only this entry: a check setItem queued meanwhile, or the follow-up check a correction's own
+                    // setItem queues 5 ticks later, is a check of its own
+                    pendingFinalizedSlot.remove(entry.getKey(), entry.getValue());
+                }
+            }
+
+            // Every five ticks, we pull a new item for the player
+            // This means no desync will last longer than 10 seconds
+            // (Required as mojang has screwed up some things with inventories that we can't easily fix)
+            // Don't spam this as it could cause lag (I was getting 0.3 ms to query this, this is done async though)
+            if (tickID % 5 == 0) {
+                int slotToCheck = (tickID / 5) % getSize();
+                // If both these things are true, there is nothing that should be broken.
+                if (!pendingFinalizedSlot.containsKey(slotToCheck) && !serverIsCurrentlyProcessingThesePredictions.containsKey(slotToCheck)) {
+                    needsRefresh |= checkThatBukkitIsSynced(slotToCheck);
+                }
+            }
+        } finally {
+            if (needsRefresh) {
+                GrimAPI.INSTANCE.getScheduler().getEntityScheduler().execute(player.platformPlayer, GrimAPI.INSTANCE.getGrimPlugin(),
+                        () -> player.platformPlayer.updateInventory(), null, 0);
             }
         }
+
         for (Iterator<Map.Entry<Integer, Integer>> it = clientClaimedEmptySlots.entrySet().iterator(); it.hasNext(); ) {
             if (it.next().getValue() <= tickID) {
                 it.remove();
@@ -222,18 +244,6 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
                     player.platformPlayer.updateInventory();
                 }
             }, null, 0);
-        }
-
-        // Every five ticks, we pull a new item for the player
-        // This means no desync will last longer than 10 seconds
-        // (Required as mojang has screwed up some things with inventories that we can't easily fix)
-        // Don't spam this as it could cause lag (I was getting 0.3 ms to query this, this is done async though)
-        if (tickID % 5 == 0) {
-            int slotToCheck = (tickID / 5) % getSize();
-            // If both these things are true, there is nothing that should be broken.
-            if (!pendingFinalizedSlot.containsKey(slotToCheck) && !serverIsCurrentlyProcessingThesePredictions.containsKey(slotToCheck)) {
-                checkThatBukkitIsSynced(slotToCheck);
-            }
         }
     }
 }
