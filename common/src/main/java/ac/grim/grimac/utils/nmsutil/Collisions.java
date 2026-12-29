@@ -49,6 +49,11 @@ import java.util.List;
 public final class Collisions {
     public static final double COLLISION_EPSILON = 1.0E-7;
 
+    // Work limits for one movement query, including the one-block padding.
+    private static final int MAX_COLLISION_CHUNKS = 4096;
+    private static final int MAX_COLLISION_HEIGHT = 4096;
+    private static final int MAX_COLLISION_BLOCKS = 1 << 20;
+
     private static final boolean IS_FOURTEEN = PacketEvents.getAPI().getServerManager().getVersion().isNewerThanOrEquals(ServerVersion.V_1_14); // Optimization for chunks with empty block count
     private static final List<List<Axis>> allAxisCombinations = Arrays.asList(
             Arrays.asList(Axis.Y, Axis.X, Axis.Z),
@@ -256,9 +261,31 @@ public final class Collisions {
         return false;
     }
 
+    private static boolean validCollisionCoordinate(double value) {
+        // Leave room for floor, padding and section rounding. This also rejects NaN.
+        return Math.abs(value) <= 2.0E9;
+    }
+
+    private static void rejectCollisionQuery(GrimPlayer player) {
+        // Never feed an empty or partially populated collision list back into prediction.
+        try {
+            player.timedOut();
+        } catch (RuntimeException failure) {
+            player.user.closeConnection();
+            throw failure;
+        }
+        throw new IllegalStateException("Invalid or oversized movement collision query");
+    }
+
     // This is mostly taken from Tuinity collisions
     public static boolean getCollisionBoxes(GrimPlayer player, SimpleCollisionBox wantedBB, List<SimpleCollisionBox> listOfBlocks, boolean onlyCheckCollide) {
         SimpleCollisionBox expandedBB = wantedBB.copy();
+
+        if (!validCollisionCoordinate(expandedBB.minX) || !validCollisionCoordinate(expandedBB.maxX)
+                || !validCollisionCoordinate(expandedBB.minY) || !validCollisionCoordinate(expandedBB.maxY)
+                || !validCollisionCoordinate(expandedBB.minZ) || !validCollisionCoordinate(expandedBB.maxZ)) {
+            rejectCollisionQuery(player);
+        }
 
         boolean collided = addWorldBorder(player, wantedBB, listOfBlocks, onlyCheckCollide);
         if (onlyCheckCollide && collided) return true;
@@ -282,6 +309,19 @@ public final class Collisions {
 
         int minYIterate = Math.max(minBlock, minBlockY);
         int maxYIterate = Math.min(maxBlock, maxBlockY);
+
+        if (minYIterate > maxYIterate) return false;
+
+        // Even missing chunks cost a lookup. Check the chunk count first so the area
+        // is at most 4096 * 16 * 16 blocks before multiplying by the clipped height.
+        long chunkCount = ((long) maxChunkX - minChunkX + 1) * ((long) maxChunkZ - minChunkZ + 1);
+        long width = (long) maxBlockX - minBlockX + 1;
+        long depth = (long) maxBlockZ - minBlockZ + 1;
+        long height = (long) maxYIterate - minYIterate + 1;
+        if (width <= 0 || depth <= 0 || height > MAX_COLLISION_HEIGHT
+                || chunkCount > MAX_COLLISION_CHUNKS || width * depth * height > MAX_COLLISION_BLOCKS) {
+            rejectCollisionQuery(player);
+        }
 
         for (int currChunkZ = minChunkZ; currChunkZ <= maxChunkZ; ++currChunkZ) {
             int minZ = currChunkZ == minChunkZ ? minBlockZ & 15 : 0; // coordinate in chunk
