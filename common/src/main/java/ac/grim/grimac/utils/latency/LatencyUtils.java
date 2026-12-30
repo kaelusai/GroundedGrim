@@ -6,17 +6,18 @@ import ac.grim.grimac.utils.anticheat.LogUtil;
 import ac.grim.grimac.utils.anticheat.MessageUtil;
 import ac.grim.grimac.utils.common.arguments.CommonGrimArguments;
 import io.netty.channel.Channel;
+import io.netty.channel.EventLoop;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.RejectedExecutionException;
 
 public class LatencyUtils {
     private final ArrayDeque<TransactionTask> transactionMap = new ArrayDeque<>();
-    private final ConcurrentLinkedQueue<Runnable> immediateTasks = new ConcurrentLinkedQueue<>();
+    // Both queues are guarded by transactionMap. Never call execute or a callback under the lock.
+    private final ArrayDeque<ImmediateTask> immediateTasks = new ArrayDeque<>();
     private final GrimPlayer player;
 
     public LatencyUtils(GrimPlayer player) {
@@ -32,21 +33,42 @@ public class LatencyUtils {
     }
 
     public void addRealTimeTask(int transaction, boolean async, Runnable runnable) {
-        boolean runNow;
+        EventLoop loop = null;
+        ImmediateTask submission = null;
         synchronized (transactionMap) {
-            runNow = player.lastTransactionReceived.get() >= transaction;
-            if (!runNow) {
+            if (player.lastTransactionReceived.get() < transaction) {
                 insertOrdered(new TransactionTask(transaction, runnable));
+                return;
+            }
+            if (!async) {
+                if (player.user != null && player.user.getChannel() instanceof Channel channel) {
+                    if (!channel.isRegistered()) return;
+                    loop = channel.eventLoop();
+                    if (loop.isShuttingDown()) return;
+                }
+                // GrimPlayer publishes the ACK before taking the corresponding batch.
+                // An immediate callback must not pass older work still waiting for that ACK.
+                if (!transactionMap.isEmpty() && transactionMap.peekFirst().transactionId <= transaction) {
+                    insertOrdered(new TransactionTask(transaction, runnable));
+                    return;
+                }
+                boolean inline = loop == null || loop.inEventLoop();
+                if (!inline || !immediateTasks.isEmpty()) {
+                    // Reserve the FIFO position before execute: producers can return out of order.
+                    submission = new ImmediateTask(runnable, inline);
+                    immediateTasks.addLast(submission);
+                }
             }
         }
 
-        if (runNow) {
-            if (async) {
-                player.runSafely(runnable);
-            } else {
-                immediateTasks.add(runnable);
-                runOnEventLoopOrInline(this::drainImmediateTasks);
-            }
+        if (async) {
+            player.runSafely(runnable);
+        } else if (submission == null) {
+            runTaskSafely(runnable);
+        } else if (submission.accepted) {
+            drainImmediateTasks();
+        } else {
+            submit(loop, submission);
         }
     }
 
@@ -64,32 +86,57 @@ public class LatencyUtils {
         transactionMap.addAll(tail);
     }
 
-    private void runOnEventLoopOrInline(Runnable runnable) {
-        Object channelObj = player.user != null ? player.user.getChannel() : null;
-        if (channelObj instanceof Channel channel) {
-            if (!channel.isRegistered()) {
-                return;
+    private void submit(EventLoop loop, ImmediateTask task) {
+        try {
+            loop.execute(() -> {
+                task.accepted = true;
+                drainImmediateTasks();
+            });
+            // Either successful return or the worker starting confirms acceptance.
+            task.accepted = true;
+        } catch (RuntimeException | Error failure) {
+            // Any failure before acceptance must release the reservation, otherwise a
+            // broken executor can block every later callback for this player.
+            boolean wake;
+            synchronized (transactionMap) {
+                boolean head = task == immediateTasks.peekFirst();
+                immediateTasks.remove(task);
+                wake = head && !immediateTasks.isEmpty() && immediateTasks.peekFirst().accepted;
             }
-            if (channel.eventLoop().inEventLoop()) {
-                runnable.run();
-                return;
-            }
-            if (!channel.eventLoop().isShuttingDown()) {
+            if (wake) {
+                // A later drain may already have stopped at the rejected reservation.
                 try {
-                    channel.eventLoop().execute(runnable);
-                } catch (RejectedExecutionException ignored) {
-                    // EventLoop shut down between isShuttingDown() and execute()
+                    loop.execute(this::drainImmediateTasks);
+                } catch (RejectedExecutionException shuttingDown) {
+                    // A later ACK can drain accepted work on the correct thread.
+                } catch (RuntimeException | Error wakeFailure) {
+                    if (wakeFailure != failure) failure.addSuppressed(wakeFailure);
+                    throw failure;
                 }
             }
-            return;
+            if (!(failure instanceof RejectedExecutionException)) throw failure;
         }
-        runnable.run();
     }
 
     private void drainImmediateTasks() {
-        Runnable task;
-        while ((task = immediateTasks.poll()) != null) {
-            runTaskSafely(task);
+        while (true) {
+            ImmediateTask task;
+            synchronized (transactionMap) {
+                task = immediateTasks.peekFirst();
+                if (task == null || !task.accepted) return;
+                immediateTasks.removeFirst();
+            }
+            runTaskSafely(task.runnable);
+        }
+    }
+
+    private static final class ImmediateTask {
+        final Runnable runnable;
+        volatile boolean accepted;
+
+        ImmediateTask(Runnable runnable, boolean accepted) {
+            this.runnable = runnable;
+            this.accepted = accepted;
         }
     }
 
@@ -105,8 +152,6 @@ public class LatencyUtils {
     }
 
     public void handleNettySyncTransaction(int transaction) {
-        drainImmediateTasks();
-
         List<Runnable> batch = null;
         synchronized (transactionMap) {
             Iterator<TransactionTask> iterator = transactionMap.iterator();
@@ -125,10 +170,20 @@ public class LatencyUtils {
                 batch.add(task.runnable);
                 iterator.remove();
             }
+            if (batch != null && !immediateTasks.isEmpty()) {
+                // A submission may still be inside execute. Keep the whole batch behind it
+                // so a nested ACK retains its own independent batch.
+                List<Runnable> deferred = batch;
+                immediateTasks.addLast(new ImmediateTask(() -> runBatch(deferred), true));
+                batch = null;
+            }
         }
 
-        if (batch == null) return;
+        if (batch == null) drainImmediateTasks();
+        else runBatch(batch);
+    }
 
+    private void runBatch(List<Runnable> batch) {
         for (Runnable runnable : batch) {
             runTaskSafely(runnable);
         }
