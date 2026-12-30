@@ -102,6 +102,7 @@ public class FabricPlatformScheduler implements PlatformScheduler {
     }
 
     public void shutdown() {
+        packetLoopScheduler.cancelAll();
         asyncScheduler.cancelAll();
         globalRegionScheduler.cancelAll();
         entityScheduler.cancelAll();

@@ -63,6 +63,11 @@ public class InitManager {
                 .build();
 
         initializersOnStop = ImmutableList.<StoppableInitable>builder()
+                .add(() -> {
+                    if (GrimAPI.INSTANCE.getLoader() != null && GrimAPI.INSTANCE.getScheduler() != null) {
+                        GrimAPI.INSTANCE.getScheduler().getPacketLoopScheduler().cancel(GrimAPI.INSTANCE.getGrimPlugin());
+                    }
+                })
                 .add(new TerminatePacketEvents())
                 .add(GrimAPI.INSTANCE.getServerStall())
                 .add(GrimAPI.INSTANCE.getDataStoreLifecycle())
