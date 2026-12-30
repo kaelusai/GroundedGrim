@@ -537,8 +537,9 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
                 // The player ignored the teleport (and this teleport matters), resynchronize
                 player.checkManager.get(BadPacketsN.class).flag();
                 pendingTeleports.poll();
-                requiredSetBack.setPlugin(false);
+                // A newer server teleport owns requiredSetBack until it too is ignored.
                 if (pendingTeleports.isEmpty()) {
+                    requiredSetBack.setPlugin(false);
                     requiredSetBack = gravityStepper.advanceIgnoredSetback(player, requiredSetBack, System.currentTimeMillis());
                     sendSetback(requiredSetBack);
                 }

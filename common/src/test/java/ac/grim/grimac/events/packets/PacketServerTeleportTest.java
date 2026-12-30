@@ -2,6 +2,7 @@ package ac.grim.grimac.events.packets;
 
 import ac.grim.grimac.GrimAPI;
 import ac.grim.grimac.api.config.ConfigManager;
+import ac.grim.grimac.checks.impl.badpackets.BadPacketsN;
 import ac.grim.grimac.checks.impl.prediction.Phase;
 import ac.grim.grimac.manager.CheckManager;
 import ac.grim.grimac.manager.SetbackTeleportUtil;
@@ -17,16 +18,22 @@ import ac.grim.grimac.utils.data.packetentity.PacketEntitySelf;
 import ac.grim.grimac.utils.enums.Pose;
 import ac.grim.grimac.utils.latency.CompensatedEntities;
 import ac.grim.grimac.utils.latency.CompensatedWorld;
+import ac.grim.grimac.utils.latency.FreezeDetector;
 import ac.grim.grimac.utils.latency.LatencyUtils;
+import ac.grim.grimac.utils.math.Vector3dm;
 import ac.grim.grimac.utils.nmsutil.GetBoundingBox;
 import com.github.retrooper.packetevents.PacketEvents;
+import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.event.PacketSendEvent;
 import com.github.retrooper.packetevents.manager.server.ServerVersion;
+import com.github.retrooper.packetevents.protocol.ConnectionState;
 import com.github.retrooper.packetevents.protocol.entity.type.EntityTypes;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.protocol.player.ClientVersion;
 import com.github.retrooper.packetevents.protocol.player.User;
+import com.github.retrooper.packetevents.protocol.world.Location;
 import com.github.retrooper.packetevents.util.Vector3d;
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerFlying;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerPositionAndLook;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -34,6 +41,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -149,6 +157,118 @@ class PacketServerTeleportTest {
                 new Vector3d(1520.5, 65.0, -1519.5), new Vector3d(1520.7, 65.0, -1519.5), true, null, null, false);
         assertDoesNotThrow(() -> phase.onPredictionComplete(new PredictionComplete(0, update, true)));
         verify(player, never()).timedOut();
+    }
+
+    @Test
+    void acceptedDismountTeleportSetsSafePositionAndWalkingBoxBeforeFirstMove() throws Exception {
+        GrimPlayer player = playerInRemovedCart();
+        receivePositionAndLook(player, 1520.5);
+
+        assertTrue(player.getSetbackTeleportUtil().getRequiredSetBack().isComplete());
+        assertEquals(new Vector3d(1520.5, 65.0, -1519.5), player.getSetbackTeleportUtil().lastKnownGoodPosition.getPos());
+        assertEquals(1520.5, player.x);
+        assertEquals(65.0, player.y);
+        assertEquals(-1519.5, player.z);
+        assertEquals(player.x, player.lastX);
+        assertEquals(player.y, player.lastY);
+        assertEquals(player.z, player.lastZ);
+        assertEquals(1520.2, player.boundingBox.minX, 1e-6);
+        assertEquals(66.8, player.boundingBox.maxY, 1e-6);
+        assertEquals(-1519.8, phaseOldBB(player.checkManager.get(Phase.class)).minZ, 1e-6);
+        verify(player, never()).timedOut();
+    }
+
+    @Test
+    void mountedMovementCannotOverrideThePendingDismountDestination() throws Exception {
+        GrimPlayer player = playerInRemovedCart();
+        receivePositionAndLook(player, 1520.7);
+        assertFalse(player.getSetbackTeleportUtil().getRequiredSetBack().isComplete());
+        assertEquals(20.9, player.x);
+        assertEquals(-19.5, player.z);
+        assertEquals(1520.5, player.getSetbackTeleportUtil().lastKnownGoodPosition.getPos().getX());
+    }
+
+    @Test
+    void activeMountAndGrimSetbackKeepTheirExistingPositionHandling() throws Exception {
+        GrimPlayer mounted = playerInRemovedCart();
+        mounted.compensatedEntities.serverPlayerVehicle = 77;
+        receivePositionAndLook(mounted, 1520.5);
+        assertTrue(mounted.getSetbackTeleportUtil().getRequiredSetBack().isComplete());
+        assertEquals(20.9, mounted.x);
+
+        GrimPlayer setback = playerInRemovedCart();
+        setback.getSetbackTeleportUtil().getRequiredSetBack().setPlugin(false);
+        receivePositionAndLook(setback, 1520.5);
+        assertTrue(setback.getSetbackTeleportUtil().getRequiredSetBack().isComplete());
+        assertEquals(20.9, setback.x);
+    }
+
+    @Test
+    void aNewerTeleportPreventsCommittingAnOlderConfirmation() throws Exception {
+        GrimPlayer player = playerInRemovedCart();
+        new PacketServerTeleport().onPacketSend(mockTeleportEvent(player.user, ServerVersion.V_1_16_5, 5, 65, 5));
+        receivePositionAndLook(player, 1520.5);
+        assertFalse(player.getSetbackTeleportUtil().getRequiredSetBack().isComplete());
+        assertEquals(20.9, player.x);
+        assertEquals(5, player.getSetbackTeleportUtil().lastKnownGoodPosition.getPos().getX());
+    }
+
+    @Test
+    void skippingAnOlderTeleportDoesNotTurnTheConfirmedDismountIntoAGrimSetback() throws Exception {
+        GrimPlayer player = playerInRemovedCart();
+        BadPacketsN ignored = mock(BadPacketsN.class);
+        when(player.checkManager.get(BadPacketsN.class)).thenReturn(ignored);
+        var latest = mockTeleportEvent(player.user, ServerVersion.V_1_16_5, 1550.5, 65, -1519.5);
+        ((WrapperPlayServerPlayerPositionAndLook) latest.getLastUsedWrapper()).setTeleportId(2);
+        new PacketServerTeleport().onPacketSend(latest);
+
+        var util = player.getSetbackTeleportUtil();
+        assertEquals(2, util.pendingTeleports.size());
+        player.lastTransactionReceived.set(player.lastTransactionSent.get());
+        receivePositionAndLook(player, 1550.5);
+
+        verify(ignored).flag();
+        assertTrue(util.pendingTeleports.isEmpty());
+        assertTrue(util.getRequiredSetBack().isPlugin());
+        assertTrue(util.getRequiredSetBack().isComplete());
+        assertEquals(1550.5, player.x);
+        assertEquals(1550.5, util.lastKnownGoodPosition.getPos().getX());
+    }
+
+    private GrimPlayer playerInRemovedCart() throws Exception {
+        GrimPlayer player = createPlayer();
+        when(player.getClientVersion()).thenReturn(ClientVersion.V_1_16_4);
+        User user = registerPlayer(player);
+        player.clientVelocity = new Vector3dm();
+        GrimPlayerFixture.set(player, "freezeDetector", mock(FreezeDetector.class));
+        GrimPlayerFixture.set(player, "queuedBreaks", new ArrayDeque<>());
+        GrimPlayerFixture.set(player, "placeUseItemPackets", new ArrayDeque<>());
+        GrimPlayerFixture.set(player, "filterMojangStupidityOnMojangStupidity", new Vector3dm());
+        PacketServerTeleport listener = new PacketServerTeleport();
+        listener.onPacketSend(mockTeleportEvent(user, ServerVersion.V_1_16_5, 20.9, 65, -19.5));
+        player.lastTransactionReceived.set(player.lastTransactionSent.get());
+        assertTrue(player.getSetbackTeleportUtil().checkTeleportQueue(20.9, 65, -19.5, 90, 0).isTeleport());
+
+        // The server has removed the cart but its compensated entity is still present.
+        PacketEntity minecart = player.compensatedEntities.addEntity(
+                77, UUID.randomUUID(), EntityTypes.MINECART, new Vector3d(20.9, 65, -19.5), 0f, 0);
+        player.compensatedEntities.self.mount(minecart);
+        when(player.inVehicle()).thenReturn(true);
+        player.compensatedEntities.serverPlayerVehicle = null;
+        listener.onPacketSend(mockTeleportEvent(user, ServerVersion.V_1_16_5, 1520.5, 65, -1519.5));
+        player.lastTransactionReceived.set(player.lastTransactionSent.get());
+        return player;
+    }
+
+    private static void receivePositionAndLook(GrimPlayer player, double x) {
+        PacketReceiveEvent packet = mock(PacketReceiveEvent.class);
+        when(packet.getUser()).thenReturn(player.user);
+        when(packet.getConnectionState()).thenReturn(ConnectionState.PLAY);
+        when(packet.getClientVersion()).thenReturn(ClientVersion.V_1_16_4);
+        when(packet.getPacketType()).thenReturn(PacketType.Play.Client.PLAYER_POSITION_AND_ROTATION);
+        doReturn(new WrapperPlayClientPlayerFlying(true, true, false, new Location(x, 65, -1519.5, 90, 0)))
+                .when(packet).getLastUsedWrapper();
+        new CheckManagerListener().onPacketReceive(packet);
     }
 
     @Test
