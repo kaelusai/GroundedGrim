@@ -43,6 +43,14 @@ public class PacketServerTeleport extends PacketListenerAbstract {
             // This is the first packet sent to the client which we need to track
             var setbacks = player.getSetbackTeleportUtil();
             final boolean isFirstTeleport = !setbacks.isFirstPositionSent();
+            if (setbacks.lastKnownGoodPosition == null && (teleport.isRelativeFlag(RelativeFlag.X)
+                    || teleport.isRelativeFlag(RelativeFlag.Y) || teleport.isRelativeFlag(RelativeFlag.Z))) {
+                // Neither the old world nor the client's first movement is a valid origin.
+                event.setCancelled(true);
+                if (isFirstTeleport && player.platformPlayer == null) player.pollData();
+                setbacks.deferRelativeSpawn(teleport);
+                return;
+            }
             if (isFirstTeleport) {
                 double initialY = event.getServerVersion().isOlderThan(ServerVersion.V_1_8) ? posY - 1.62 : posY;
                 initializeFirstPosition(player, posX, initialY, posZ, teleport.getYaw(), teleport.getPitch());
