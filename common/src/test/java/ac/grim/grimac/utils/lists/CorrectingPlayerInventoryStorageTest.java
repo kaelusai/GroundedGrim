@@ -3,6 +3,7 @@ package ac.grim.grimac.utils.lists;
 import ac.grim.grimac.GrimAPI;
 import ac.grim.grimac.manager.AttackCooldownHandler;
 import ac.grim.grimac.manager.TickManager;
+import ac.grim.grimac.manager.tick.impl.TickInventory;
 import ac.grim.grimac.platform.api.PlatformLoader;
 import ac.grim.grimac.platform.api.player.PlatformInventory;
 import ac.grim.grimac.platform.api.player.PlatformPlayer;
@@ -10,6 +11,8 @@ import ac.grim.grimac.platform.api.scheduler.EntityScheduler;
 import ac.grim.grimac.platform.api.scheduler.PlatformScheduler;
 import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.testutil.GrimPlayerFixture;
+import ac.grim.grimac.utils.anticheat.LogUtil;
+import ac.grim.grimac.utils.anticheat.PlayerDataManager;
 import ac.grim.grimac.utils.latency.CompensatedInventory;
 import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.manager.server.ServerVersion;
@@ -19,6 +22,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -38,6 +43,7 @@ class CorrectingPlayerInventoryStorageTest {
     private PlatformLoader originalLoader;
     private ServerVersion originalServerVersion;
     private List<Runnable> scheduledCallbacks;
+    private EntityScheduler entityScheduler;
 
     @BeforeAll
     static void init() {
@@ -66,7 +72,7 @@ class CorrectingPlayerInventoryStorageTest {
         GrimPlayerFixture.set(GrimAPI.INSTANCE, "tickManager", tickManager);
 
         scheduledCallbacks = new ArrayList<>();
-        EntityScheduler entityScheduler = mock(EntityScheduler.class);
+        entityScheduler = mock(EntityScheduler.class);
         doAnswer(inv -> {
             scheduledCallbacks.add(inv.getArgument(2));
             return null;
@@ -79,6 +85,7 @@ class CorrectingPlayerInventoryStorageTest {
         GrimPlayerFixture.set(GrimAPI.INSTANCE, "loader", loader);
 
         when(platformInventory.getStackForSync(anyInt(), anyInt(), any())).thenReturn(ItemStack.EMPTY);
+        when(platformInventory.getOpenInventoryKey()).thenReturn("PLAYER");
     }
 
     @AfterEach
@@ -244,6 +251,151 @@ class CorrectingPlayerInventoryStorageTest {
 
         scheduledCallbacks.get(0).run();
         verify(platformPlayer, times(1)).updateInventory();
+    }
+
+    @Test
+    void refreshesWrittenSlotEvenIfHeldItemHookFails() {
+        queueCorrection();
+        var hook = new IllegalStateException("cooldown");
+        doThrow(hook).when(player.attackCooldown).updateHeldItem(false);
+        player.lastTransactionSent.set(14);
+
+        assertSame(hook, assertThrows(IllegalStateException.class, storage::tickWithBukkit));
+        assertEquals(ItemTypes.APPLE, storage.getItem(36).getType());
+        player.lastTransactionReceived.set(14);
+        assertFalse(storage.isSlotOnClient(36));
+        assertEquals(1, scheduledCallbacks.size());
+        scheduledCallbacks.get(0).run();
+        verify(platformPlayer).updateInventory();
+    }
+
+    @Test
+    void retriesRejectedRefreshOncePerScanAndPreservesTheHookFailure() {
+        queueCorrection();
+        var hook = new IllegalStateException("cooldown");
+        var rejected = new IllegalStateException("rejected");
+        doThrow(hook).when(player.attackCooldown).updateHeldItem(false);
+        rejectOnce(rejected);
+
+        assertSame(hook, assertThrows(IllegalStateException.class, storage::tickWithBukkit));
+        assertArrayEquals(new Throwable[]{rejected}, hook.getSuppressed());
+        tickManager.currentTick++;
+        storage.tickWithBukkit();
+        tickManager.currentTick++;
+        storage.tickWithBukkit();
+        assertEquals(1, scheduledCallbacks.size());
+        scheduledCallbacks.get(0).run();
+        verify(platformPlayer).updateInventory();
+    }
+
+    @Test
+    void limitsFailedSubmissionsAndStillChecksLaterPlayers() throws ReflectiveOperationException {
+        queueCorrection();
+        var rejected = new IllegalStateException("rejected");
+        doThrow(rejected).when(entityScheduler).execute(eq(platformPlayer), any(), any(), any(), anyLong());
+
+        var original = GrimAPI.INSTANCE.getPlayerDataManager();
+        var players = mock(PlayerDataManager.class);
+        GrimPlayer second = GrimPlayerFixture.player();
+        var secondInventory = new CompensatedInventory(second);
+        GrimPlayerFixture.set(second, "inventory", secondInventory);
+        var other = mock(PlatformPlayer.class);
+        GrimPlayerFixture.set(second, "platformPlayer", other);
+        var inventory = mock(PlatformInventory.class);
+        when(other.getInventory()).thenReturn(inventory);
+        when(inventory.getStackForSync(anyInt(), anyInt(), any())).thenReturn(ItemStack.EMPTY);
+        storage.handleClientClaimedEmpty(37);
+        secondInventory.inventory.getInventoryStorage().handleClientClaimedSlotSet(36);
+        when(players.getEntries()).thenReturn(List.of(player, second));
+
+        try (var log = mockStatic(LogUtil.class)) {
+            GrimPlayerFixture.set(GrimAPI.INSTANCE, "playerDataManager", players);
+            var tick = new TickInventory();
+            for (int i = 26; i <= 29; ++i) {
+                tickManager.currentTick = i;
+                tick.tick();
+                verify(inventory).getStackForSync(eq(0), eq(36), any());
+                assertFalse(storage.isClientClaimedEmpty(37));
+            }
+            verify(entityScheduler, times(3)).execute(eq(platformPlayer), any(), any(), any(), anyLong());
+            log.verify(() -> LogUtil.warn(anyString(), same(rejected)), times(1));
+        } finally {
+            GrimPlayerFixture.set(GrimAPI.INSTANCE, "playerDataManager", original);
+        }
+    }
+
+    @Test
+    void retryDefersToNeedResendWhenPacketInventoryTurnsInactive() {
+        queueCorrection();
+        rejectOnce(new IllegalStateException("rejected"));
+        assertThrows(IllegalStateException.class, storage::tickWithBukkit);
+        player.inventory.isPacketInventoryActive = false;
+        player.inventory.needResend = true;
+        when(platformInventory.getOpenInventoryKey()).thenReturn("ANVIL");
+        tickManager.currentTick++;
+        storage.tickWithBukkit();
+        assertEquals(1, scheduledCallbacks.size());
+        scheduledCallbacks.get(0).run();
+        verify(platformPlayer, never()).updateInventory();
+        assertTrue(player.inventory.needResend);
+
+        when(platformInventory.getOpenInventoryKey()).thenReturn("PLAYER");
+        tickManager.currentTick++;
+        storage.tickWithBukkit();
+        scheduledCallbacks.get(1).run();
+        verify(platformPlayer).updateInventory();
+        assertFalse(player.inventory.needResend);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ANVIL", "HORSE"})
+    void checksLiveMenuOnEntityThreadBeforeTheWindowTransactionIsAcknowledged(String menu) {
+        queueCorrection();
+        storage.tickWithBukkit();
+        verify(platformInventory, never()).getOpenInventoryKey();
+        when(platformInventory.getOpenInventoryKey()).thenReturn(menu);
+        scheduledCallbacks.get(0).run();
+        verify(platformPlayer, never()).updateInventory();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"hopper", "generic_9x6"})
+    void stillRefreshesTrackedContainers(String menu) {
+        queueCorrection();
+        when(platformInventory.getOpenInventoryKey()).thenReturn(menu);
+        storage.tickWithBukkit();
+        scheduledCallbacks.get(0).run();
+        verify(platformPlayer).updateInventory();
+    }
+
+    @Test
+    void overlappingScanCannotConsumeTheSameRefreshTwice() {
+        queueCorrection();
+        doAnswer(inv -> {
+            if (scheduledCallbacks.isEmpty()) {
+                scheduledCallbacks.add(inv.getArgument(2));
+                storage.tickWithBukkit();
+            } else {
+                fail("refresh submitted again while the first submission was in progress");
+            }
+            return null;
+        }).when(entityScheduler).execute(any(), any(), any(), any(), anyLong());
+        storage.tickWithBukkit();
+        verify(entityScheduler).execute(any(), any(), any(), any(), anyLong());
+    }
+
+    private void queueCorrection() {
+        var apple = ItemStack.builder().type(ItemTypes.APPLE).amount(1).build();
+        when(platformInventory.getStackForSync(eq(0), eq(36), any())).thenReturn(apple);
+        storage.handleClientClaimedSlotSet(36);
+        tickManager.currentTick = 21;
+    }
+
+    private void rejectOnce(RuntimeException failure) {
+        doThrow(failure).doAnswer(inv -> {
+            scheduledCallbacks.add(inv.getArgument(2));
+            return null;
+        }).when(entityScheduler).execute(any(), any(), any(), any(), anyLong());
     }
 
     @Test
