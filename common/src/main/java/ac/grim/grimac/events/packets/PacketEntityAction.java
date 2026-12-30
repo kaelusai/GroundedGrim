@@ -42,10 +42,12 @@ public class PacketEntityAction extends PacketListenerAbstract {
             switch (action.getAction()) {
                 case START_SPRINTING -> {
                     player.isSprinting = true;
+                    player.compensatedEntities.markSprintActionReceived();
                     player.vehicleData.camelSprintingState = SprintingState.STARTED;
                 }
                 case STOP_SPRINTING -> {
                     player.isSprinting = false;
+                    player.compensatedEntities.markSprintActionReceived();
                     player.vehicleData.camelSprintingState = SprintingState.STOPPED;
                 }
                 case START_SNEAKING -> player.isSneaking = true;

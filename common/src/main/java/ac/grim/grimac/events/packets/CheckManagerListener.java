@@ -763,6 +763,11 @@ public class CheckManagerListener extends PacketListenerAbstract {
 
                 // Track dash cooldown
                 if (!player.inVehicle()) {
+                    if (player.compensatedEntities != null) {
+                        player.compensatedEntities.tickSprintingAttribute();
+                    }
+                    player.lastSprinting = player.isSprinting;
+                    player.lastSprintingForSpeed = player.isSprinting;
                     player.dashableEntities.tick();
                     // The client still updates its pose on ticks it sends no movement for, so a crouch
                     // released while standing still has to reach the pose here or the next move uses a stale hitbox
@@ -1019,6 +1024,12 @@ public class CheckManagerListener extends PacketListenerAbstract {
                     new PositionUpdate(standstill, standstill, onGround, null, null, false));
             player.uncertaintyHandler.lastHorizontalOffset = 0;
             player.uncertaintyHandler.lastVerticalOffset = 0;
+        } else if (!player.inVehicle() && !player.packetStateData.lastPacketWasTeleport) {
+            if (player.compensatedEntities != null) {
+                player.compensatedEntities.tickSprintingAttribute();
+            }
+            player.lastSprinting = player.isSprinting;
+            player.lastSprintingForSpeed = player.isSprinting;
         }
 
         player.packetStateData.didLastLastMovementIncludePosition = player.packetStateData.didLastMovementIncludePosition;
