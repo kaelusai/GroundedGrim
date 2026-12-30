@@ -281,7 +281,10 @@ public final class ChunkSectionCache {
         for (int y = 0; y < 16; y++) {
             for (int z = 0; z < 16; z++) {
                 for (int x = 0; x < 16; x++) {
-                    empty.set(x, y, z, source.getBlockId(x, y, z));
+                    int blockId = source.getBlockId(x, y, z);
+                    if (blockId != 0) {
+                        empty.set(x, y, z, blockId);
+                    }
                 }
             }
         }
@@ -289,8 +292,17 @@ public final class ChunkSectionCache {
     }
 
     private static BaseChunk emptySectionLike(BaseChunk source) {
-        if (source instanceof Chunk_v1_18) return new Chunk_v1_18();
-        if (source instanceof Chunk_v1_9) return new Chunk_v1_9(0, PaletteType.CHUNK.create());
+        if (source instanceof Chunk_v1_18) {
+            Chunk_v1_18 empty = new Chunk_v1_18(0, 0, PaletteType.CHUNK.create(), null);
+            // Register air at palette index 0 so the first non-air write does not populate all 4096 entries.
+            empty.set(0, 0, 0, 0);
+            return empty;
+        }
+        if (source instanceof Chunk_v1_9) {
+            Chunk_v1_9 empty = new Chunk_v1_9(0, PaletteType.CHUNK.create());
+            empty.set(0, 0, 0, 0);
+            return empty;
+        }
         if (source instanceof Chunk_v1_8) return new Chunk_v1_8(true);
         if (source instanceof Chunk_v1_7) return new Chunk_v1_7(true, true);
         throw new IllegalArgumentException("Unsupported section type: " + source.getClass());
