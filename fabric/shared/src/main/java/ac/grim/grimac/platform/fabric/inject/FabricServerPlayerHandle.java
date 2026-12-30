@@ -46,6 +46,8 @@ public interface FabricServerPlayerHandle {
 
     Object usedItemHand();
 
+    Object useItemStack();
+
     int inventorySlotCount();
 
     void clearFallDistance();
