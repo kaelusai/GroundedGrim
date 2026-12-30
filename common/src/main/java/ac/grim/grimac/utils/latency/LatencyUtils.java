@@ -6,6 +6,7 @@ import ac.grim.grimac.utils.anticheat.LogUtil;
 import ac.grim.grimac.utils.anticheat.MessageUtil;
 import ac.grim.grimac.utils.common.arguments.CommonGrimArguments;
 import io.netty.channel.Channel;
+import io.netty.channel.EventLoop;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -32,21 +33,31 @@ public class LatencyUtils {
     }
 
     public void addRealTimeTask(int transaction, boolean async, Runnable runnable) {
-        boolean runNow;
+        EventLoop loop = null;
         synchronized (transactionMap) {
-            runNow = player.lastTransactionReceived.get() >= transaction;
-            if (!runNow) {
+            if (player.lastTransactionReceived.get() < transaction) {
                 insertOrdered(new TransactionTask(transaction, runnable));
+                return;
+            }
+            if (!async) {
+                if (player.user != null && player.user.getChannel() instanceof Channel channel) {
+                    if (!channel.isRegistered()) return;
+                    loop = channel.eventLoop();
+                    if (loop.isShuttingDown()) return;
+                }
+                // GrimPlayer publishes the ACK before it drains transactionMap. An immediate
+                // task must not jump ahead of older work for the same or an earlier transaction.
+                if (!transactionMap.isEmpty() && transactionMap.peekFirst().transactionId <= transaction) {
+                    insertOrdered(new TransactionTask(transaction, runnable));
+                    return;
+                }
             }
         }
 
-        if (runNow) {
-            if (async) {
-                player.runSafely(runnable);
-            } else {
-                immediateTasks.add(runnable);
-                runOnEventLoopOrInline(this::drainImmediateTasks);
-            }
+        if (async) {
+            player.runSafely(runnable);
+        } else {
+            runOnEventLoopOrInline(loop, runnable);
         }
     }
 
@@ -64,26 +75,55 @@ public class LatencyUtils {
         transactionMap.addAll(tail);
     }
 
-    private void runOnEventLoopOrInline(Runnable runnable) {
-        Object channelObj = player.user != null ? player.user.getChannel() : null;
-        if (channelObj instanceof Channel channel) {
-            if (!channel.isRegistered()) {
+    private void runOnEventLoopOrInline(EventLoop loop, Runnable runnable) {
+        if (loop == null || loop.inEventLoop()) {
+            if (loop != null && immediateTasks.isEmpty()) {
+                runTaskSafely(runnable);
                 return;
             }
-            if (channel.eventLoop().inEventLoop()) {
-                runnable.run();
-                return;
-            }
-            if (!channel.eventLoop().isShuttingDown()) {
-                try {
-                    channel.eventLoop().execute(runnable);
-                } catch (RejectedExecutionException ignored) {
-                    // EventLoop shut down between isShuttingDown() and execute()
-                }
-            }
+            immediateTasks.add(runnable);
+            drainImmediateTasks();
             return;
         }
-        runnable.run();
+        ImmediateSubmission task = new ImmediateSubmission(runnable);
+        try {
+            loop.execute(task);
+        } catch (RejectedExecutionException ignored) {
+            return;
+        }
+        task.publish();
+    }
+
+    private final class ImmediateSubmission implements Runnable {
+        private final Runnable runnable;
+        private boolean started;
+        private boolean published;
+
+        private ImmediateSubmission(Runnable runnable) {
+            this.runnable = runnable;
+        }
+
+        // Make the task visible to other drains only after the EventLoop accepts it.
+        private synchronized void publish() {
+            if (started) return;
+            immediateTasks.add(runnable);
+            published = true;
+        }
+
+        @Override
+        public void run() {
+            boolean queued;
+            synchronized (this) {
+                started = true;
+                queued = published;
+            }
+            if (queued) {
+                drainImmediateTasks();
+            } else {
+                // The EventLoop got here before execute() returned to the producer.
+                runTaskSafely(runnable);
+            }
+        }
     }
 
     private void drainImmediateTasks() {
