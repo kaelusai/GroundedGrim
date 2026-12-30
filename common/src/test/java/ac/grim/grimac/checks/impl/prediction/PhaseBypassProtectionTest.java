@@ -108,6 +108,48 @@ class PhaseBypassProtectionTest {
     }
 
     @Test
+    void firstLocalWallCrossingAfterFarPositionSeedStillFlags() {
+        int cx = 1520 >> 4;
+        int cz = -1520 >> 4;
+        BaseChunk section = new Chunk_v1_9(0, DataPalette.createForChunk());
+        section.set(0, 0, 0, 0);
+        BaseChunk[] sections = new BaseChunk[16];
+        sections[4] = section;
+        world.chunks.put(CompensatedWorld.chunkPositionToLong(cx, cz),
+                new Column(cx, cz, sections, new long[16], 0));
+        setBlock(1521, 65, -1520, StateTypes.STONE);
+        setBlock(1521, 66, -1520, StateTypes.STONE);
+        world.onMovementTick();
+        world.onMovementTick();
+        world.onMovementTick();
+
+        movePlayer(1520.5, 65, -1519.5);
+        phase.seedOldBB(player.boundingBox);
+        // A later mutation of the caller's box must not change the stored spawn position.
+        player.boundingBox.offset(2, 0, 0);
+        movePlayer(1522.5, 65, -1519.5);
+        phase.onPredictionComplete(prediction(0, false));
+        assertEquals(1, phase.getViolations(), 1e-6);
+        verify(setback).executeViolationSetback();
+        verify(player, never()).timedOut();
+    }
+
+    @Test
+    void clearingAnUnconsumedSeedDoesNotKeepAPreRespawnWallCrossing() {
+        phase.seedOldBB(player.boundingBox);
+        phase.clearAnchor();
+        setback.hasAcceptedSpawnTeleport = true;
+        movePlayer(2.5, 1, 1.5);
+        phase.onPredictionComplete(prediction(0, false));
+        assertEquals(0, phase.getViolations(), 1e-6);
+        movePlayer(1.95, 1, 1.5);
+        phase.onPredictionComplete(prediction(0, false));
+        assertEquals(1, phase.getViolations(), 1e-6);
+        verify(setback).executeViolationSetback();
+        verify(player, never()).timedOut();
+    }
+
+    @Test
     void firstMicroClipSetbacksImmediatelyAndDoesNotPoisonSafePosition() {
         movePlayer(0.7005, 1.0, 1.5);
 
