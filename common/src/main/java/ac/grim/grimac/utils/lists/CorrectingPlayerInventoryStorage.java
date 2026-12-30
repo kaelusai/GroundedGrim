@@ -8,13 +8,12 @@ import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.manager.server.ServerVersion;
 import com.github.retrooper.packetevents.protocol.item.ItemStack;
 
-import java.util.Arrays;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * This is responsible for lag compensation of the player's inventory
@@ -43,10 +42,14 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public class CorrectingPlayerInventoryStorage extends InventoryStorage {
 
-    // TODO: How the hell does creative mode work?
-    private static final Set<String> SUPPORTED_INVENTORIES = new HashSet<>(
-            Arrays.asList("CHEST", "DISPENSER", "DROPPER", "PLAYER", "ENDER_CHEST", "SHULKER_BOX", "BARREL", "CRAFTING", "CREATIVE")
+    // Fabric can return the generic menu key for a chest of a particular size.
+    private static final Set<String> SUPPORTED_INVENTORIES = Set.of(
+            "CHEST", "DISPENSER", "DROPPER", "PLAYER", "ENDER_CHEST", "SHULKER_BOX", "BARREL", "CRAFTING", "CREATIVE",
+            "HOPPER", "GENERIC_9X1", "GENERIC_9X2", "GENERIC_9X3", "GENERIC_9X4", "GENERIC_9X5", "GENERIC_9X6"
     );
+    private static final int MAX_REFRESH_ATTEMPTS = 3;
+    private final AtomicBoolean scanning = new AtomicBoolean();
+    private int refreshAttemptsLeft;
     private final GrimPlayer player;
     // The key for this map is the inventory slot ID
     // The value for this map is the transaction that we care about
@@ -137,13 +140,12 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
     /**
      * Checks that the specified slot is in sync with the server's and resyncs if needed.
      * @param slot the slot to check
-     * @return true if the slot differed from the server's inventory and requires a refresh
      */
-    private boolean checkThatBukkitIsSynced(int slot) {
+    private void checkThatBukkitIsSynced(int slot) {
         // The player isn't fully logged in yet, don't bother checking
-        if (player.platformPlayer == null) return false;
+        if (player.platformPlayer == null) return;
         // We aren't tracking the player's inventory, so don't bother
-        if (!player.inventory.isPacketInventoryActive) return false;
+        if (!player.inventory.isPacketInventoryActive) return;
 
         // Bukkit uses different slot ID's to vanilla
         int bukkitSlot = getBukkitSlot(slot); // 8 -> 39, should be 36
@@ -153,13 +155,16 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
             ItemStack serverside = player.platformPlayer.getInventory().getStackForSync(bukkitSlot, slot, existing);
 
             if (existing.getType() != serverside.getType() || existing.getAmount() != serverside.getAmount()) {
-                setItem(slot, serverside);
-                // The server's own inventory can be ahead of what it has sent, only a transaction sent from here on tells
-                lastWrite[slot] = player.lastTransactionSent.get();
-                return true;
+                // setItem writes the slot before calling the held-item hook. Even if that hook
+                // fails, the next scan will see a matching cache and cannot infer a refresh.
+                refreshAttemptsLeft = MAX_REFRESH_ATTEMPTS;
+                try {
+                    setItem(slot, serverside);
+                } finally {
+                    lastWrite[slot] = player.lastTransactionSent.get();
+                }
             }
         }
-        return false;
     }
 
     public static int getBukkitSlot(int storageSlot) {
@@ -187,11 +192,19 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
     }
 
     public void tickWithBukkit() {
-        if (player.platformPlayer == null) return;
+        // Async scheduler ticks can overlap. Only one scan may consume a player's retry budget.
+        if (player.platformPlayer == null || !scanning.compareAndSet(false, true)) return;
+        try {
+            scanInventory();
+        } finally {
+            scanning.set(false);
+        }
+    }
 
+    private void scanInventory() {
         // Loop all slot changes the client has predicted and check that the server has accepted them
         int tickID = currentTick();
-        boolean needsRefresh = false;
+        RuntimeException scanFailure = null;
         try {
             for (Iterator<Map.Entry<Integer, Integer>> it = pendingFinalizedSlot.entrySet().iterator(); it.hasNext(); ) {
                 Map.Entry<Integer, Integer> entry = it.next();
@@ -201,7 +214,7 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
                     // resend would be just as stale. Keep the check until the client has that change, but at most
                     // 40 ticks (about 2 s) past its due tick, then check as before
                     if (isServerChangeInFlight(entry.getKey()) && tickID - entry.getValue() < 40) continue;
-                    needsRefresh |= checkThatBukkitIsSynced(entry.getKey());
+                    checkThatBukkitIsSynced(entry.getKey());
                     // Only this entry: a check setItem queued meanwhile, or the follow-up check a correction's own
                     // setItem queues 5 ticks later, is a check of its own
                     pendingFinalizedSlot.remove(entry.getKey(), entry.getValue());
@@ -216,19 +229,23 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
                 int slotToCheck = (tickID / 5) % getSize();
                 // If both these things are true, there is nothing that should be broken.
                 if (!pendingFinalizedSlot.containsKey(slotToCheck) && !serverIsCurrentlyProcessingThesePredictions.containsKey(slotToCheck)) {
-                    needsRefresh |= checkThatBukkitIsSynced(slotToCheck);
+                    checkThatBukkitIsSynced(slotToCheck);
                 }
             }
+        } catch (RuntimeException failure) {
+            scanFailure = failure;
+            throw failure;
         } finally {
-            if (needsRefresh) {
-                GrimAPI.INSTANCE.getScheduler().getEntityScheduler().execute(player.platformPlayer, GrimAPI.INSTANCE.getGrimPlugin(),
-                        () -> player.platformPlayer.updateInventory(), null, 0);
+            for (Map.Entry<Integer, Integer> entry : clientClaimedEmptySlots.entrySet()) {
+                if (entry.getValue() <= tickID) clientClaimedEmptySlots.remove(entry.getKey(), entry.getValue());
             }
-        }
-
-        for (Iterator<Map.Entry<Integer, Integer>> it = clientClaimedEmptySlots.entrySet().iterator(); it.hasNext(); ) {
-            if (it.next().getValue() <= tickID) {
-                it.remove();
+            if (refreshAttemptsLeft > 0) {
+                try {
+                    scheduleRefresh();
+                } catch (RuntimeException failure) {
+                    if (scanFailure == null) throw failure;
+                    if (scanFailure != failure) scanFailure.addSuppressed(failure);
+                }
             }
         }
 
@@ -239,11 +256,28 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
                 // Potential race condition doing this multiple times
                 if (!player.inventory.needResend) return;
 
-                if (SUPPORTED_INVENTORIES.contains(player.platformPlayer.getInventory().getOpenInventoryKey().toUpperCase(Locale.ROOT))) {
+                if (hasSupportedWindow()) {
                     player.inventory.needResend = false;
                     player.platformPlayer.updateInventory();
                 }
             }, null, 0);
         }
+    }
+
+    private void scheduleRefresh() {
+        if (player.inventory.isPacketInventoryActive) {
+            --refreshAttemptsLeft;
+            GrimAPI.INSTANCE.getScheduler().getEntityScheduler().execute(player.platformPlayer, GrimAPI.INSTANCE.getGrimPlugin(), () -> {
+                // The open menu may have changed before its transaction has been acknowledged.
+                if (player.inventory.isPacketInventoryActive && hasSupportedWindow()) player.platformPlayer.updateInventory();
+            }, null, 0);
+        }
+        // A successful submission or a transition to the guarded needResend path ends retries.
+        refreshAttemptsLeft = 0;
+    }
+
+    private boolean hasSupportedWindow() {
+        String key = player.platformPlayer.getInventory().getOpenInventoryKey();
+        return key != null && SUPPORTED_INVENTORIES.contains(key.toUpperCase(Locale.ROOT));
     }
 }
