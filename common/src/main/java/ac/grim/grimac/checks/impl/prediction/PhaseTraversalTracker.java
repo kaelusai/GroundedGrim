@@ -5,6 +5,7 @@ import ac.grim.grimac.utils.collisions.datatypes.SimpleCollisionBox;
 import ac.grim.grimac.utils.data.PistonData;
 import ac.grim.grimac.utils.data.ShulkerData;
 import ac.grim.grimac.utils.math.GrimMath;
+import ac.grim.grimac.utils.nmsutil.CollisionBounds;
 import ac.grim.grimac.utils.nmsutil.Collisions;
 import com.github.retrooper.packetevents.protocol.player.ClientVersion;
 import com.github.retrooper.packetevents.protocol.world.states.WrappedBlockState;
@@ -281,6 +282,11 @@ final class PhaseTraversalTracker {
                 Math.max(oldBB.maxZ, newBB.maxZ),
                 false
         );
+
+        // Collisions.getCollisionBoxes resolves with padded=true, so check the same padded bounds first.
+        if (!CollisionBounds.isWithinLimits(player, swept, true)) {
+            return false;
+        }
 
         List<SimpleCollisionBox> rawBoxes = new ArrayList<>();
         Collisions.getCollisionBoxes(player, swept, rawBoxes, false);

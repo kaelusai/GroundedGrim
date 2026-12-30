@@ -10,15 +10,18 @@ import ac.grim.grimac.utils.enums.Pose;
 import ac.grim.grimac.utils.math.GrimMath;
 import ac.grim.grimac.utils.nmsutil.Collisions;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 @CheckData(name = "Phase", stableKey = "grim.prediction.phase", description = "Moved into a solid block during movement prediction", setback = 1, decay = 0.005f)
 public class Phase extends Check implements PostPredictionListener {
     private static final double EPS = SimpleCollisionBox.COLLISION_EPSILON;
 
-    private @NotNull SimpleCollisionBox oldBB;
+    private @Nullable SimpleCollisionBox oldBB;
+    private final AtomicReference<SimpleCollisionBox> pendingSeedBB = new AtomicReference<>();
     private final PhaseTraversalTracker traversalTracker = new PhaseTraversalTracker();
     private boolean dirtyThisTick;
 
@@ -31,9 +34,20 @@ public class Phase extends Check implements PostPredictionListener {
         return dirtyThisTick;
     }
 
+    public void seedOldBB(@NotNull SimpleCollisionBox box) {
+        pendingSeedBB.set(box.copy());
+    }
+
     public void resetOldBB(@NotNull SimpleCollisionBox box) {
+        pendingSeedBB.set(null);
         this.oldBB = box;
         this.traversalTracker.reset(player, box);
+    }
+
+    public void clearAnchor() {
+        pendingSeedBB.set(null);
+        this.oldBB = null;
+        this.traversalTracker.clear();
     }
 
     public void clearTraversalState() {
@@ -43,6 +57,12 @@ public class Phase extends Check implements PostPredictionListener {
     @Override
     public void onPredictionComplete(final PredictionComplete predictionComplete) {
         dirtyThisTick = false;
+
+        SimpleCollisionBox seeded = pendingSeedBB.getAndSet(null);
+        if (seeded != null) {
+            oldBB = seeded;
+            traversalTracker.clear();
+        }
 
         if (predictionComplete.getData().isTeleport()) {
             oldBB = player.boundingBox;
@@ -54,6 +74,16 @@ public class Phase extends Check implements PostPredictionListener {
         if (player.getSetbackTeleportUtil().blockOffsets || !predictionComplete.isChecked()) {
             traversalTracker.clear();
             oldBB = player.boundingBox;
+            reward();
+            return;
+        }
+
+        if (oldBB == null) {
+            traversalTracker.clear();
+            if (player.getSetbackTeleportUtil().hasAcceptedSpawnTeleport) {
+                oldBB = player.boundingBox;
+                traversalTracker.reset(player, player.boundingBox);
+            }
             reward();
             return;
         }
