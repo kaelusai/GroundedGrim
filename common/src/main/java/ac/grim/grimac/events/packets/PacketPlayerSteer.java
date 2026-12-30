@@ -158,10 +158,9 @@ public class PacketPlayerSteer extends PacketListenerAbstract {
             player.y = (vehiclePos.minY + vehiclePos.maxY) / 2;
             player.z = (vehiclePos.minZ + vehiclePos.maxZ) / 2;
 
-            if (player.isSprinting != player.lastSprinting) {
-                player.compensatedEntities.setSprintingAttribute(player.isSprinting);
-            }
+            player.compensatedEntities.tickSprintingAttribute();
             player.lastSprinting = player.isSprinting;
+            player.lastSprintingForSpeed = player.isSprinting;
 
             // 1.21.5+ sprint desync
             if (player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_21_5)) {
@@ -169,6 +168,7 @@ public class PacketPlayerSteer extends PacketListenerAbstract {
             }
         }
 
+        player.packetStateData.usedMainHandThisTick = false;
         player.packetStateData.receivedSteerVehicle = true;
     }
 

@@ -295,6 +295,9 @@ public class MovementCheckRunner extends GrimProcessor {
                 }
 
                 handleTeleport(update);
+                player.compensatedEntities.tickSprintingAttribute();
+                player.lastSprinting = player.isSprinting;
+                player.lastSprintingForSpeed = player.isSprinting;
 
                 if (player.isClimbing) {
                     Vector3dm ladder = player.clientVelocity.clone().setY(0.2);
@@ -311,7 +314,12 @@ public class MovementCheckRunner extends GrimProcessor {
         player.lastInBed = player.isInBed;
 
         // Don't check sleeping players
-        if (player.isInBed) return;
+        if (player.isInBed) {
+            player.compensatedEntities.tickSprintingAttribute();
+            player.lastSprinting = player.isSprinting;
+            player.lastSprintingForSpeed = player.isSprinting;
+            return;
+        }
 
         if (!player.inVehicle()) {
             if (player.hasGravity != player.playerEntityHasGravity) {

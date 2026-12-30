@@ -48,6 +48,7 @@ public class PacketSelfMetadataListener extends PacketListenerAbstract {
 
         // If we send multiple transactions, we are very likely to split them
         boolean hasSendTransaction = false;
+        boolean hasSendPostTransaction = false;
 
         // 1.14+ poses:
         // - Client: I am sneaking
@@ -90,6 +91,7 @@ public class PacketSelfMetadataListener extends PacketListenerAbstract {
             player.latencyUtils.addRealTimeTask(transaction, () -> {
                 player.isSwimming = isSwimming;
                 player.lastSprinting = isSprinting;
+                player.compensatedEntities.startServerSprintingMetadata(isSprinting);
                 if (!isSprinting) {
                     player.vehicleData.camelSprintingState = SprintingState.STOPPING;
                 }
@@ -100,6 +102,12 @@ public class PacketSelfMetadataListener extends PacketListenerAbstract {
                 }
                 player.isGliding = isGliding;
             });
+            player.latencyUtils.addRealTimeTask(transaction + 1,
+                    () -> player.compensatedEntities.confirmServerSprintingMetadata(isSprinting));
+            if (!hasSendPostTransaction) {
+                hasSendPostTransaction = true;
+                event.getTasksAfterSend().add(player::sendTransaction);
+            }
         }
 
         if (player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_10)) {
@@ -243,9 +251,13 @@ public class PacketSelfMetadataListener extends PacketListenerAbstract {
                     }
                 });
 
+                boolean sendPost = !hasSendPostTransaction;
+                hasSendPostTransaction = true;
                 // Yes, we do have to use a transaction for eating as otherwise it can desync much easier
                 event.getTasksAfterSend().add(() -> {
-                    player.sendTransaction();
+                    if (sendPost) {
+                        player.sendTransaction();
+                    }
                     if (isActive) {
                         ItemUseStateHelper.scheduleMetaUseTimeout(
                                 player, hand, markedTransaction, postTransaction, seq, slotAtMeta);
