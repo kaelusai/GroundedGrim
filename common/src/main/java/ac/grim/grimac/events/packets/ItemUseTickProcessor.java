@@ -30,6 +30,7 @@ public class ItemUseTickProcessor extends GrimProcessor implements PrePrediction
 
         // Flying packets stand in for ticks on a client with no tick end, whose ticks we don't count on
         if (player.supportsEndTick() == isTickEnd) {
+            player.packetStateData.usedMainHandThisTick = false;
             player.packetStateData.lastUseItem.onTick(player.inventory.getHeldItem().getType());
         }
 

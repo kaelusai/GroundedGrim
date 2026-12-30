@@ -1,6 +1,7 @@
 package ac.grim.grimac.platform.fabric.utils.convert;
 
 import com.github.retrooper.packetevents.protocol.item.ItemStack;
+import com.github.retrooper.packetevents.protocol.item.type.ItemType;
 import com.github.retrooper.packetevents.protocol.player.GameMode;
 import com.github.retrooper.packetevents.protocol.player.InteractionHand;
 import net.kyori.adventure.text.Component;
@@ -9,6 +10,10 @@ import org.jetbrains.annotations.Nullable;
 public interface IFabricConversionUtil {
 
     ItemStack fromFabricItemStack(Object fabricItemStack);
+
+    default @Nullable ItemType fromFabricItemType(@Nullable Object fabricItemStack) {
+        return null;
+    }
 
     Object toNativeText(Component component);
 

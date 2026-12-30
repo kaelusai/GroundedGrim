@@ -1,6 +1,7 @@
 package ac.grim.grimac.events.packets;
 
 import ac.grim.grimac.GrimAPI;
+import ac.grim.grimac.platform.api.manager.ItemResetHandler;
 import ac.grim.grimac.platform.api.player.PlatformPlayer;
 import ac.grim.grimac.platform.api.scheduler.EntityScheduler;
 import ac.grim.grimac.platform.api.scheduler.PacketLoopScheduler;
@@ -8,6 +9,7 @@ import ac.grim.grimac.platform.api.scheduler.PlatformScheduler;
 import ac.grim.grimac.player.GrimPlayer;
 import com.github.retrooper.packetevents.netty.channel.ChannelHelper;
 import com.github.retrooper.packetevents.protocol.item.ItemStack;
+import com.github.retrooper.packetevents.protocol.item.type.ItemType;
 import com.github.retrooper.packetevents.protocol.player.InteractionHand;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -133,17 +135,30 @@ final class ItemUseStateHelper {
             GrimAPI.INSTANCE.getItemResetHandler().resetItemUsage(platformPlayer);
         };
 
-        PacketLoopScheduler packetLoopScheduler = getPacketLoopScheduler();
-        if (packetLoopScheduler != null) {
-            packetLoopScheduler.run(GrimAPI.INSTANCE.getGrimPlugin(), platformPlayer, action);
-            return;
-        }
-        EntityScheduler entityScheduler = getEntityScheduler();
-        if (entityScheduler != null) {
-            entityScheduler.execute(platformPlayer, GrimAPI.INSTANCE.getGrimPlugin(), action, null, 0);
-        } else if (GrimAPI.INSTANCE.getLoader() != null) {
-            action.run();
-        }
+        dispatchToPacketLoop(platformPlayer, action);
+    }
+
+    static void scheduleResetItemUsageIfItemChanged(
+            @NotNull GrimPlayer player,
+            @NotNull InteractionHand requiredHand,
+            @NotNull ItemType incomingType
+    ) {
+        PlatformPlayer platformPlayer = player.platformPlayer;
+        if (platformPlayer == null) return;
+
+        Runnable action = () -> {
+            ItemResetHandler resetHandler = GrimAPI.INSTANCE.getItemResetHandler();
+            if (resetHandler.getItemUsageHand(platformPlayer) != requiredHand) {
+                return;
+            }
+            ItemType activeType = resetHandler.getItemUsageType(platformPlayer);
+            if (activeType != null && activeType == incomingType) {
+                return;
+            }
+            resetHandler.resetItemUsage(platformPlayer);
+        };
+
+        dispatchToPacketLoop(platformPlayer, action);
     }
 
     static void scheduleResetItemUsageIfUsing(@NotNull GrimPlayer player) {
@@ -156,6 +171,10 @@ final class ItemUseStateHelper {
             }
         };
 
+        dispatchToPacketLoop(platformPlayer, action);
+    }
+
+    private static void dispatchToPacketLoop(@NotNull PlatformPlayer platformPlayer, @NotNull Runnable action) {
         PacketLoopScheduler packetLoopScheduler = getPacketLoopScheduler();
         if (packetLoopScheduler != null) {
             packetLoopScheduler.run(GrimAPI.INSTANCE.getGrimPlugin(), platformPlayer, action);

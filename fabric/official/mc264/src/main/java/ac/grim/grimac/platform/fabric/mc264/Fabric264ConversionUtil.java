@@ -7,6 +7,7 @@ import ac.grim.grimac.platform.fabric.utils.convert.IFabricConversionUtil;
 import ac.grim.grimac.utils.anticheat.LogUtil;
 import com.github.retrooper.packetevents.netty.buffer.ByteBufHelper;
 import com.github.retrooper.packetevents.protocol.item.ItemStack;
+import com.github.retrooper.packetevents.protocol.item.type.ItemType;
 import com.github.retrooper.packetevents.protocol.player.GameMode;
 import com.github.retrooper.packetevents.protocol.player.InteractionHand;
 import com.github.retrooper.packetevents.wrapper.PacketWrapper;
@@ -40,6 +41,11 @@ public class Fabric264ConversionUtil implements IFabricConversionUtil {
         } finally {
             ByteBufHelper.release(buffer);
         }
+    }
+
+    @Override
+    public ItemType fromFabricItemType(Object fabricItemStack) {
+        return FabricOfficialConversionUtil.fromFabricItemType((net.minecraft.world.item.ItemStack) fabricItemStack);
     }
 
     @Override

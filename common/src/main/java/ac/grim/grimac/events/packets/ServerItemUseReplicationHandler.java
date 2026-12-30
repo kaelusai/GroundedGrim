@@ -147,7 +147,7 @@ final class ServerItemUseReplicationHandler {
                     player.packetStateData.setSlowedByUsingItem(false);
                 }
                 if (player.isResetItemUsageOnItemUpdate()) {
-                    ItemUseStateHelper.scheduleResetItemUsage(player, hand);
+                    ItemUseStateHelper.scheduleResetItemUsageIfItemChanged(player, hand, newType);
                 }
             }
         });
@@ -206,7 +206,7 @@ final class ServerItemUseReplicationHandler {
                         player.packetStateData.setSlowedByUsingItem(false);
                     }
                     if (player.isResetItemUsageOnItemUpdate()) {
-                        ItemUseStateHelper.scheduleResetItemUsage(player, InteractionHand.OFF_HAND);
+                        ItemUseStateHelper.scheduleResetItemUsageIfItemChanged(player, InteractionHand.OFF_HAND, newType);
                     }
                 }
             }
@@ -222,7 +222,7 @@ final class ServerItemUseReplicationHandler {
                         player.packetStateData.setSlowedByUsingItem(false);
                     }
                     if (player.isResetItemUsageOnItemUpdate()) {
-                        ItemUseStateHelper.scheduleResetItemUsage(player, InteractionHand.MAIN_HAND);
+                        ItemUseStateHelper.scheduleResetItemUsageIfItemChanged(player, InteractionHand.MAIN_HAND, newType);
                     }
                 }
             }

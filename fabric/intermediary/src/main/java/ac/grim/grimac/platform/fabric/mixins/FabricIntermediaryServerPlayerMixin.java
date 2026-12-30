@@ -105,6 +105,10 @@ abstract class FabricIntermediaryServerPlayerMixin extends Player {
         return this.getUsedItemHand();
     }
 
+    public Object grim$useItemStack() {
+        return this.getUseItem();
+    }
+
     public int grim$inventorySlotCount() {
         return this.inventory.getContainerSize();
     }

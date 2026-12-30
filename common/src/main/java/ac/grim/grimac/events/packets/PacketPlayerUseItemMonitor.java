@@ -68,8 +68,17 @@ public class PacketPlayerUseItemMonitor extends PacketListenerAbstract {
             return;
         }
 
+        boolean sameTickOffhandFallthrough = hand == InteractionHand.OFF_HAND
+                && player.packetStateData.usedMainHandThisTick
+                && player.packetStateData.lastMainHandUseTransaction == player.lastTransactionReceived.get();
         if (player.isResetItemUsageOnItemUse()) {
-            ItemUseStateHelper.scheduleResetItemUsage(player, null);
+            ItemUseStateHelper.scheduleResetItemUsage(player, sameTickOffhandFallthrough ? InteractionHand.OFF_HAND : null);
+        }
+        if (hand == InteractionHand.MAIN_HAND) {
+            player.packetStateData.usedMainHandThisTick = true;
+            player.packetStateData.lastMainHandUseTransaction = player.lastTransactionReceived.get();
+        } else if (sameTickOffhandFallthrough) {
+            player.packetStateData.usedMainHandThisTick = false;
         }
 
         PacketPlayerDigging.handleUseItem(player, hand);
@@ -78,6 +87,7 @@ public class PacketPlayerUseItemMonitor extends PacketListenerAbstract {
     static void handleHeldItemChange(@NotNull GrimPlayer player, int slot) {
         // Flush queued places while the player still holds the previous slot
         CheckManagerListener.handleQueuedPlaces(player, false, 0, 0, System.currentTimeMillis());
+        player.packetStateData.usedMainHandThisTick = false;
 
         if (player.packetStateData.lastSlotSelected != slot) {
             if (player.isResetItemUsageOnSlotChange()) {

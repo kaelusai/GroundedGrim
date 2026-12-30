@@ -10,6 +10,7 @@ import ac.grim.grimac.utils.reflection.ReflectionUtils;
 import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.manager.server.ServerVersion;
 import com.github.retrooper.packetevents.protocol.item.ItemStack;
+import com.github.retrooper.packetevents.protocol.item.type.ItemType;
 import com.github.retrooper.packetevents.protocol.player.ClientVersion;
 import com.github.retrooper.packetevents.protocol.player.InteractionHand;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSetSlot;
@@ -20,6 +21,9 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.EquipmentSlot;
 import org.jetbrains.annotations.Nullable;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Objects;
@@ -31,6 +35,7 @@ public class BukkitItemResetHandler implements ItemResetHandler {
     private static final Consumer<Player> resetItemUsage;
     private static final Predicate<Player> isUsingItem;
     private static final Function<Player, InteractionHand> getItemUsageHand;
+    private static final Function<Player, ItemType> getItemUsageType;
 
     @Override
     public void resetItemUsage(@Nullable PlatformPlayer player) {
@@ -42,6 +47,11 @@ public class BukkitItemResetHandler implements ItemResetHandler {
     @Override
     public @Nullable InteractionHand getItemUsageHand(@Nullable PlatformPlayer player) {
         return player == null ? null : getItemUsageHand.apply((Player) player.getNative());
+    }
+
+    @Override
+    public @Nullable ItemType getItemUsageType(@Nullable PlatformPlayer player) {
+        return player == null ? null : getItemUsageType.apply((Player) player.getNative());
     }
 
     @Override
@@ -145,6 +155,32 @@ public class BukkitItemResetHandler implements ItemResetHandler {
                         throw new RuntimeException(e);
                     }
                 };
+            }
+
+            if (version.isOlderThan(ServerVersion.V_1_13)) {
+                getItemUsageType = player -> null;
+            } else if (ReflectionUtils.hasMethod(LivingEntity.class, "getActiveItem")) {
+                getItemUsageType = player -> BukkitItemTypeCache.resolve(player.getActiveItem(), version);
+            } else {
+                // Spigot defined getItemInUse() on HumanEntity in 1.17-1.20.3 before moving it to LivingEntity in 1.20.4.
+                Method getItemInUseMethod = ReflectionUtils.getMethod(Player.class, "getItemInUse");
+                if (getItemInUseMethod != null) {
+                    getItemInUseMethod.setAccessible(true);
+                    MethodHandle getItemInUseHandle = MethodHandles.lookup().unreflect(getItemInUseMethod)
+                            .asType(MethodType.methodType(org.bukkit.inventory.ItemStack.class, Player.class));
+                    getItemUsageType = player -> {
+                        try {
+                            return BukkitItemTypeCache.resolve(
+                                    (org.bukkit.inventory.ItemStack) getItemInUseHandle.invokeExact(player), version);
+                        } catch (RuntimeException | Error e) {
+                            throw e;
+                        } catch (Throwable t) {
+                            throw new RuntimeException(t);
+                        }
+                    };
+                } else {
+                    getItemUsageType = player -> null;
+                }
             }
 
             if (PaperUtils.PAPER && version.isNewerThan(ServerVersion.V_1_17)) {

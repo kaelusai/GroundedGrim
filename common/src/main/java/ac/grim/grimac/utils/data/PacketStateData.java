@@ -43,6 +43,8 @@ public class PacketStateData {
     private volatile @Nullable ScheduledFuture<?> pendingUseAntiStickFuture;
     // -1 = none, 0..8 = MAIN_HAND at slot, 9 = OFF_HAND
     private volatile int unreleasedUseState = -1;
+    public boolean usedMainHandThisTick = false;
+    public int lastMainHandUseTransaction = Integer.MIN_VALUE;
     // The ping the server's last gliding change was applied on. It went out in front of that packet
     public int glidingChangeTransaction = Integer.MIN_VALUE;
     public boolean receivedSteerVehicle = false;
@@ -150,6 +152,7 @@ public class PacketStateData {
     public void resetItemUseState() {
         setSlowedByUsingItem(false);
         remainingItemUsageTicks = 0;
+        usedMainHandThisTick = false;
         clearClientUseAttempt();
         nextMetaUseSeq();
         nextClientUseSeq();

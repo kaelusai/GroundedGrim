@@ -1,9 +1,14 @@
 package ac.grim.grimac.platform.fabric.utils.convert;
 
+import com.github.retrooper.packetevents.PacketEvents;
+import com.github.retrooper.packetevents.protocol.item.type.ItemType;
+import com.github.retrooper.packetevents.protocol.item.type.ItemTypes;
 import com.github.retrooper.packetevents.protocol.player.GameMode;
 import com.github.retrooper.packetevents.protocol.player.InteractionHand;
 import com.github.retrooper.packetevents.protocol.world.BlockFace;
 import net.minecraft.core.Direction;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.GameType;
 import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.Nullable;
@@ -46,5 +51,14 @@ public abstract class FabricOfficialConversionUtil {
             case UP    -> BlockFace.UP;
             case DOWN  -> BlockFace.DOWN;
         };
+    }
+
+    public static @Nullable ItemType fromFabricItemType(@Nullable ItemStack fabricStack) {
+        if (fabricStack == null || fabricStack.isEmpty()) {
+            return null;
+        }
+        int id = Item.getId(fabricStack.getItem());
+        ItemType type = ItemTypes.getById(PacketEvents.getAPI().getServerManager().getVersion().toClientVersion(), id);
+        return type == ItemTypes.AIR ? null : type;
     }
 }
