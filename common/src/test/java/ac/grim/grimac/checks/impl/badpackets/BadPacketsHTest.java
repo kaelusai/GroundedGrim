@@ -4,7 +4,7 @@ import ac.grim.grimac.GrimAPI;
 import ac.grim.grimac.api.storage.verbose.Verbose;
 import ac.grim.grimac.api.storage.verbose.VerboseBuf;
 import ac.grim.grimac.checks.Check;
-import ac.grim.grimac.events.packets.PacketPlayerRespawn;
+import ac.grim.grimac.events.packets.PacketPlayerJoinAndHealth;
 import ac.grim.grimac.manager.CheckManager;
 import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.utils.anticheat.PlayerDataManager;
@@ -96,7 +96,7 @@ class BadPacketsHTest {
         when(event.getServerVersion()).thenReturn(ServerVersion.V_26_3);
         when(event.getPacketType()).thenReturn(PacketType.Play.Server.JOIN_GAME);
         when(event.getLastUsedWrapper()).thenReturn(joinGame);
-        new PacketPlayerRespawn().onPacketSend(event);
+        new PacketPlayerJoinAndHealth().onPacketSend(event);
     }
 
     @ParameterizedTest

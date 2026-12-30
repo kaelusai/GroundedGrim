@@ -12,6 +12,7 @@ import ac.grim.grimac.utils.anticheat.PlayerDataManager;
 import ac.grim.grimac.utils.anticheat.update.PositionUpdate;
 import ac.grim.grimac.utils.anticheat.update.PredictionComplete;
 import ac.grim.grimac.utils.collisions.datatypes.SimpleCollisionBox;
+import ac.grim.grimac.utils.data.IntToObjectPair;
 import ac.grim.grimac.utils.data.VehicleData;
 import ac.grim.grimac.utils.data.packetentity.PacketEntity;
 import ac.grim.grimac.utils.data.packetentity.PacketEntitySelf;
@@ -23,6 +24,7 @@ import ac.grim.grimac.utils.latency.LatencyUtils;
 import ac.grim.grimac.utils.math.Vector3dm;
 import ac.grim.grimac.utils.nmsutil.GetBoundingBox;
 import com.github.retrooper.packetevents.PacketEvents;
+import com.github.retrooper.packetevents.event.PacketListenerPriority;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.event.PacketSendEvent;
 import com.github.retrooper.packetevents.manager.server.ServerVersion;
@@ -30,11 +32,15 @@ import com.github.retrooper.packetevents.protocol.ConnectionState;
 import com.github.retrooper.packetevents.protocol.entity.type.EntityTypes;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.protocol.player.ClientVersion;
+import com.github.retrooper.packetevents.protocol.player.GameMode;
 import com.github.retrooper.packetevents.protocol.player.User;
+import com.github.retrooper.packetevents.protocol.world.Difficulty;
 import com.github.retrooper.packetevents.protocol.world.Location;
+import com.github.retrooper.packetevents.protocol.world.dimension.DimensionTypes;
 import com.github.retrooper.packetevents.util.Vector3d;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerFlying;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerPositionAndLook;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerRespawn;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -157,6 +163,94 @@ class PacketServerTeleportTest {
                 new Vector3d(1520.5, 65.0, -1519.5), new Vector3d(1520.7, 65.0, -1519.5), true, null, null, false);
         assertDoesNotThrow(() -> phase.onPredictionComplete(new PredictionComplete(0, update, true)));
         verify(player, never()).timedOut();
+    }
+
+    private static PacketSendEvent respawnEvent(GrimPlayer player) {
+        when(PacketEvents.getAPI().getServerManager().getVersion()).thenReturn(ServerVersion.V_1_16_5);
+        var respawn = new WrapperPlayServerRespawn(DimensionTypes.OVERWORLD, "world_spawn", Difficulty.NORMAL,
+                0L, GameMode.SURVIVAL, GameMode.SURVIVAL, false, false, WrapperPlayServerRespawn.KEEP_ALL_DATA, null, null);
+        PacketSendEvent event = mock(PacketSendEvent.class);
+        when(event.getPacketType()).thenReturn(PacketType.Play.Server.RESPAWN);
+        when(event.getUser()).thenReturn(player.user);
+        when(event.getServerVersion()).thenReturn(ServerVersion.V_1_16_5);
+        doReturn(respawn).when(event).getLastUsedWrapper();
+        when(event.getTasksAfterSend()).thenReturn(new ArrayList<>());
+        return event;
+    }
+
+    private static void sendRespawn(GrimPlayer player) {
+        var event = respawnEvent(player);
+        new PacketPlayerRespawn().onPacketSend(event);
+        event.getTasksAfterSend().forEach(Runnable::run);
+    }
+
+    @Test
+    void cancelledRespawnKeepsThePendingTeleportAndOpenWindow() throws Exception {
+        GrimPlayer player = playerInRemovedCart();
+        var util = player.getSetbackTeleportUtil();
+        var target = util.getRequiredSetBack();
+        int expectedTx = player.lastTransactionSent.get();
+        player.hasInventoryOpen = true;
+        player.compensatedEntities.serverPlayerVehicle = 84;
+        var event = respawnEvent(player);
+        new PacketPlayerWindow().onPacketSend(event);
+        // A HIGHEST listener can still cancel a packet that reached LOWEST.
+        when(event.isCancelled()).thenReturn(true);
+        var respawn = new PacketPlayerRespawn();
+        respawn.onPacketSend(event);
+
+        assertEquals(expectedTx, player.lastTransactionSent.get());
+        assertTrue(event.getTasksAfterSend().isEmpty());
+        assertSame(target, util.getRequiredSetBack());
+        assertTrue(util.hasAcceptedSpawnTeleport);
+        assertEquals(84, player.compensatedEntities.serverPlayerVehicle);
+        assertTrue(player.hasInventoryOpen);
+        assertTrue(util.checkTeleportQueue(1520.5, 65, -1519.5, 90, 0).isTeleport());
+        assertTrue(target.isComplete());
+        assertEquals(PacketListenerPriority.MONITOR, respawn.getPriority());
+    }
+
+    @Test
+    void realRespawnRejectsOldPlayerAndVehicleConfirmations() throws Exception {
+        GrimPlayer player = playerInRemovedCart();
+        var util = player.getSetbackTeleportUtil();
+        assertTrue(util.wasRecentTeleportDestination(1520.5, 65, -1519.5));
+        player.vehicleData.vehicleTeleports.add(new IntToObjectPair<>(1, Vector3d.zero()));
+        sendRespawn(player);
+
+        assertTrue(player.vehicleData.vehicleTeleports.isEmpty());
+        assertFalse(util.wasRecentTeleportDestination(1520.5, 65, -1519.5));
+        assertFalse(util.checkTeleportQueue(1520.5, 65, -1519.5, 90, 0).isTeleport());
+        assertFalse(util.hasAcceptedSpawnTeleport);
+        assertNull(util.lastKnownGoodPosition);
+        assertNull(util.getRequiredSetBack());
+        assertTrue(util.pendingTeleports.isEmpty());
+        assertTrue(util.shouldBlockMovement());
+    }
+
+    @Test
+    void respawnClearsTheOldServerMountBeforeBothNewTeleports() throws Exception {
+        GrimPlayer player = createPlayer();
+        User user = registerPlayer(player);
+        var listener = new PacketServerTeleport();
+        listener.onPacketSend(mockTeleportEvent(user, ServerVersion.V_1_21_11, 0.5, 64, 0.5));
+        player.compensatedEntities.serverPlayerVehicle = 77;
+        sendRespawn(player);
+
+        var util = player.getSetbackTeleportUtil();
+        assertNull(player.compensatedEntities.serverPlayerVehicle);
+        assertNull(util.lastKnownGoodPosition);
+        listener.onPacketSend(mockTeleportEvent(user, ServerVersion.V_1_21_11, 1520.5, 65, -1519.5));
+        int first = player.lastTransactionSent.get();
+        var second = mockTeleportEvent(user, ServerVersion.V_1_21_11, 1550.5, 65, -1519.5);
+        ((WrapperPlayServerPlayerPositionAndLook) second.getLastUsedWrapper()).setTeleportId(2);
+        listener.onPacketSend(second);
+
+        player.lastTransactionReceived.set(first);
+        assertTrue(util.checkTeleportQueue(1520.5, 65, -1519.5, 90, 0).isTeleport());
+        player.lastTransactionReceived.set(player.lastTransactionSent.get());
+        assertTrue(util.checkTeleportQueue(1550.5, 65, -1519.5, 90, 0).isTeleport());
+        assertTrue(util.getRequiredSetBack().isComplete());
     }
 
     @Test
