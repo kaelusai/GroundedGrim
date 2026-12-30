@@ -1,6 +1,7 @@
 package ac.grim.grimac.events.packets;
 
 import ac.grim.grimac.GrimAPI;
+import ac.grim.grimac.checks.impl.prediction.Phase;
 import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.utils.data.IntToObjectPair;
 import ac.grim.grimac.utils.math.Location;
@@ -15,6 +16,7 @@ import com.github.retrooper.packetevents.protocol.teleport.RelativeFlag;
 import com.github.retrooper.packetevents.util.Vector3d;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerPositionAndLook;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerVehicleMove;
+import ac.grim.grimac.utils.nmsutil.GetBoundingBox;
 
 public class PacketServerTeleport extends PacketListenerAbstract {
 
@@ -39,13 +41,8 @@ public class PacketServerTeleport extends PacketListenerAbstract {
             // This is the first packet sent to the client which we need to track
             if (player.getSetbackTeleportUtil().getRequiredSetBack() == null) {
                 // Player teleport event gets called AFTER player join event
-                player.x = player.lastX = teleport.getX();
-                player.y = player.lastY = teleport.getY();
-                player.z = player.lastZ = teleport.getZ();
-                player.yaw = player.lastYaw = player.lastTickYaw = teleport.getYaw();
-                player.pitch = player.lastPitch = player.lastTickPitch = teleport.getPitch();
-
-                player.pollData();
+                initializeFirstPosition(player, teleport.getX(), teleport.getY(), teleport.getZ(),
+                        teleport.getYaw(), teleport.getPitch());
             }
 
             // Convert relative teleports to normal teleports
@@ -140,5 +137,25 @@ public class PacketServerTeleport extends PacketListenerAbstract {
                     new WrapperPlayServerVehicleMove(event).getPosition()
             ));
         }
+    }
+
+    /**
+     * Seeds all position-dependent state from the first server position packet.
+     * Phase is constructed before that packet and would otherwise retain the
+     * origin bounding box until the first prediction completes.
+     */
+    static void initializeFirstPosition(GrimPlayer player, double x, double y, double z, float yaw, float pitch) {
+        player.x = player.lastX = x;
+        player.y = player.lastY = y;
+        player.z = player.lastZ = z;
+        player.yaw = player.lastYaw = player.lastTickYaw = yaw;
+        player.pitch = player.lastPitch = player.lastTickPitch = pitch;
+
+        player.boundingBox = GetBoundingBox.getCollisionBoxForPlayer(player, x, y, z);
+        Phase phase = player.checkManager.get(Phase.class);
+        if (phase != null) {
+            phase.resetOldBB(player.boundingBox);
+        }
+        player.pollData();
     }
 }
