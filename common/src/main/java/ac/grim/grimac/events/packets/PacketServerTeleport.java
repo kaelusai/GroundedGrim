@@ -32,7 +32,7 @@ public class PacketServerTeleport extends PacketListenerAbstract {
     public void onPacketSend(PacketSendEvent event) {
         if (event.getPacketType() == PacketType.Play.Server.PLAYER_POSITION_AND_LOOK) {
             GrimPlayer player = GrimAPI.INSTANCE.getPlayerDataManager().getPlayer(event.getUser());
-            if (player == null) return;
+            if (player == null || event.isCancelled()) return;
 
             WrapperPlayServerPlayerPositionAndLook teleport = new WrapperPlayServerPlayerPositionAndLook(event);
 
@@ -41,7 +41,18 @@ public class PacketServerTeleport extends PacketListenerAbstract {
             double posZ = teleport.getZ();
 
             // This is the first packet sent to the client which we need to track
-            final boolean isFirstTeleport = player.getSetbackTeleportUtil().getRequiredSetBack() == null;
+            var setbacks = player.getSetbackTeleportUtil();
+            final boolean isFirstTeleport = !setbacks.isFirstPositionSent();
+            if (setbacks.lastKnownGoodPosition == null && (teleport.isRelativeFlag(RelativeFlag.X)
+                    || teleport.isRelativeFlag(RelativeFlag.Y) || teleport.isRelativeFlag(RelativeFlag.Z))) {
+                event.setCancelled(true);
+                var deferred = new WrapperPlayServerPlayerPositionAndLook(teleport.getTeleportId(), teleport.getPosition(),
+                        teleport.getDeltaMovement(), teleport.getYaw(), teleport.getPitch(), teleport.getRelativeFlags());
+                deferred.setDismountVehicle(teleport.isDismountVehicle());
+                if (isFirstTeleport && player.platformPlayer == null) player.pollData();
+                setbacks.deferRelativeSpawn(deferred);
+                return;
+            }
             if (isFirstTeleport) {
                 double initialY = event.getServerVersion().isOlderThan(ServerVersion.V_1_8) ? posY - 1.62 : posY;
                 initializeFirstPosition(player, posX, initialY, posZ, teleport.getYaw(), teleport.getPitch());
@@ -107,10 +118,15 @@ public class PacketServerTeleport extends PacketListenerAbstract {
 
             // 1.21.2+ client ignore teleports if player is inside vehicle, ABSOLUTE CINEMA MOJANG
             if (player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_21_2) && player.compensatedEntities.serverPlayerVehicle != null) {
-                Vector3d pos = player.getSetbackTeleportUtil().lastKnownGoodPosition.getPos();
-                posX = pos.getX();
-                posY = pos.getY();
-                posZ = pos.getZ();
+                // Respawn clears the safe position before the transaction that clears the old vehicle ID.
+                // When there is no position to preserve, keep the destination supplied by the server.
+                var previous = player.getSetbackTeleportUtil().lastKnownGoodPosition;
+                if (previous != null) {
+                    Vector3d pos = previous.getPos();
+                    posX = pos.getX();
+                    posY = pos.getY();
+                    posZ = pos.getZ();
+                }
             }
 
             player.sendTransaction();
@@ -137,8 +153,9 @@ public class PacketServerTeleport extends PacketListenerAbstract {
                     && !teleport.isRelativeFlag(RelativeFlag.Z)
                     && Double.isFinite(posX) && Double.isFinite(posY) && Double.isFinite(posZ)) {
                 Vector3d clamped = VectorUtils.clampVector(posX, posY, posZ);
+                var expected = setbacks.getRequiredSetBack();
                 player.latencyUtils.addRealTimeTask(lastTransactionSent, () -> {
-                    if (!player.getSetbackTeleportUtil().hasAcceptedSpawnTeleport) {
+                    if (!setbacks.hasAcceptedSpawnTeleport && setbacks.getRequiredSetBack() == expected) {
                         SimpleCollisionBox seeded = GetBoundingBox.getCollisionBoxForPlayer(
                                 player, clamped.getX(), clamped.getY(), clamped.getZ());
                         player.boundingBox = seeded;

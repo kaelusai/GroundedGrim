@@ -78,6 +78,9 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
     // It is set by both bukkit and netty due to going on the bukkit thread to setback players
     @Getter
     private SetBackData requiredSetBack = null;
+    @Getter
+    private boolean firstPositionSent;
+    private volatile WrapperPlayServerPlayerPositionAndLook deferredSpawn;
     private long lastWorldResync = 0;
     private final SetbackGravityStepper gravityStepper = new SetbackGravityStepper();
     private PreSetbackSnapshot lastSafeSnapshot;
@@ -88,6 +91,8 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
 
     @Override
     public void onPredictionComplete(final PredictionComplete predictionComplete) {
+        // A movement from the old world must not recreate a safe position after RESPAWN.
+        if (!hasAcceptedSpawnTeleport && lastKnownGoodPosition == null) return;
         // Grab friction now when we know player on ground and other variables
         Vector3dm afterTickFriction = player.clientVelocity.clone();
 
@@ -604,16 +609,60 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
         return requiredSetBack != null && !requiredSetBack.isComplete();
     }
 
-    /**
-     * When the player is inside an unloaded chunk, they simply fall through the void which shouldn't be checked
-     *
-     * @return Whether the player has loaded the chunk and accepted a teleport to correct movement or not
-     */
+    // Keep firstPositionSent across respawn. Only the initial login seeds Phase synchronously.
+    public void resetForRespawn() {
+        deferredSpawn = null;
+        pendingTeleports.clear();
+        player.vehicleData.vehicleTeleports.clear();
+        recentTeleports.clear();
+        requiredSetBack = null;
+        lastKnownGoodPosition = null;
+        hasAcceptedSpawnTeleport = false;
+        resetGravityChain();
+    }
+
+    // At login and after respawn there is no trustworthy base for relative position flags.
+    // Keep an independent packet (never a PacketSendEvent or its buffer) until the server
+    // entity exists. Its position already includes the offset applied by the server.
+    public void deferRelativeSpawn(WrapperPlayServerPlayerPositionAndLook packet) {
+        deferredSpawn = packet;
+        scheduleDeferredSpawn();
+    }
+
+    public void scheduleDeferredSpawn() {
+        var packet = deferredSpawn;
+        var entity = player.platformPlayer;
+        if (packet == null || entity == null) return;
+        GrimAPI.INSTANCE.getScheduler().getEntityScheduler().execute(entity, GrimAPI.INSTANCE.getGrimPlugin(), () -> {
+            if (deferredSpawn != packet || !entity.isOnline() || player.platformPlayer != entity) return;
+            Vector3d server = entity.getPosition();
+            if (server == null || !Double.isFinite(server.getX()) || !Double.isFinite(server.getY())
+                    || !Double.isFinite(server.getZ())) return;
+            player.runSafely(() -> {
+                if (deferredSpawn != packet || player.platformPlayer != entity
+                        || GrimAPI.INSTANCE.getPlayerDataManager().getPlayer(player.user) != player) return;
+                deferredSpawn = null;
+                if (packet.isRelativeFlag(RelativeFlag.X)) packet.setX(server.getX());
+                if (packet.isRelativeFlag(RelativeFlag.Y)) {
+                    boolean legacy = PacketEvents.getAPI().getServerManager().getVersion().isOlderThan(ServerVersion.V_1_8);
+                    packet.setY(legacy ? server.getY() + 1.62 : server.getY());
+                }
+                if (packet.isRelativeFlag(RelativeFlag.Z)) packet.setZ(server.getZ());
+                packet.setRelative(RelativeFlag.X, false);
+                packet.setRelative(RelativeFlag.Y, false);
+                packet.setRelative(RelativeFlag.Z, false);
+                // Re-enter the standard send listener with the original ID, rotation and motion.
+                player.user.sendPacket(packet);
+            });
+        }, null, 1);
+    }
+
     public void resetGravityChain() {
         gravityStepper.reset();
         lastSafeSnapshot = null;
     }
 
+    /** A player still waiting for a spawn teleport or a chunk must not be simulated. */
     public boolean insideUnloadedChunk() {
         return isInsideUnloadedChunkAt(player.x, player.z);
     }
@@ -646,28 +695,29 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
                 transaction,
                 teleportId
         );
-        pendingTeleports.add(data);
-
-        Vector3d safePosition = new Vector3d(position.getX(), position.getY(), position.getZ());
+        var previous = lastKnownGoodPosition;
+        if (data.isRelativePos() && previous == null) return;
+        deferredSpawn = null;
+        firstPositionSent = true;
+        Vector3d safePosition = data.getLocation();
 
         // We must convert relative teleports to avoid them becoming client controlled in the case of setback
         if (flags.has(RelativeFlag.X)) {
-            safePosition = safePosition.withX(safePosition.getX() + lastKnownGoodPosition.pos.getX());
+            safePosition = safePosition.withX(safePosition.getX() + previous.pos.getX());
         }
 
         if (flags.has(RelativeFlag.Y)) {
-            safePosition = safePosition.withY(safePosition.getY() + lastKnownGoodPosition.pos.getY());
+            safePosition = safePosition.withY(safePosition.getY() + previous.pos.getY());
         }
 
         if (flags.has(RelativeFlag.Z)) {
-            safePosition = safePosition.withZ(safePosition.getZ() + lastKnownGoodPosition.pos.getZ());
+            safePosition = safePosition.withZ(safePosition.getZ() + previous.pos.getZ());
         }
 
-        data = new TeleportData(safePosition, 0, 0, velocity, RelativeFlag.YAW.or(RelativeFlag.PITCH), transaction, teleportId);
-        requiredSetBack = new SetBackData(data, player.yaw, player.pitch, null, false, plugin);
+        TeleportData absolute = new TeleportData(safePosition, 0, 0, velocity, RelativeFlag.YAW.or(RelativeFlag.PITCH), transaction, teleportId);
+        requiredSetBack = new SetBackData(absolute, player.yaw, player.pitch, null, false, plugin);
 
-        if (plugin && (lastKnownGoodPosition == null
-                || safePosition.distanceSquared(lastKnownGoodPosition.pos) > 0.25 * 0.25)) {
+        if (plugin && (previous == null || safePosition.distanceSquared(previous.pos) > 0.25 * 0.25)) {
             gravityStepper.reset();
         }
         this.lastKnownGoodPosition = new SetbackPosWithVector(safePosition, new Vector3dm());
@@ -680,6 +730,7 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
         // player landing on a destination the server itself chose is not crashing - checks read this to tell.
         recentTeleports.addLast(new double[]{safePosition.getX(), safePosition.getY(), safePosition.getZ(), System.currentTimeMillis()});
         while (recentTeleports.size() > 12) recentTeleports.pollFirst();
+        pendingTeleports.add(data);
     }
 
     private final java.util.concurrent.ConcurrentLinkedDeque<double[]> recentTeleports = new java.util.concurrent.ConcurrentLinkedDeque<>();

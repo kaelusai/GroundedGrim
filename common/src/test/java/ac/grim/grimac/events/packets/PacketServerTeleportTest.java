@@ -5,35 +5,52 @@ import ac.grim.grimac.api.config.ConfigManager;
 import ac.grim.grimac.checks.impl.prediction.Phase;
 import ac.grim.grimac.manager.CheckManager;
 import ac.grim.grimac.manager.SetbackTeleportUtil;
+import ac.grim.grimac.platform.api.PlatformLoader;
+import ac.grim.grimac.platform.api.player.PlatformPlayer;
+import ac.grim.grimac.platform.api.scheduler.EntityScheduler;
+import ac.grim.grimac.platform.api.scheduler.PlatformScheduler;
 import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.testutil.GrimPlayerFixture;
 import ac.grim.grimac.utils.anticheat.PlayerDataManager;
 import ac.grim.grimac.utils.anticheat.update.PositionUpdate;
 import ac.grim.grimac.utils.anticheat.update.PredictionComplete;
 import ac.grim.grimac.utils.collisions.datatypes.SimpleCollisionBox;
+import ac.grim.grimac.utils.data.IntToObjectPair;
 import ac.grim.grimac.utils.data.VehicleData;
 import ac.grim.grimac.utils.data.packetentity.PacketEntity;
 import ac.grim.grimac.utils.data.packetentity.PacketEntitySelf;
 import ac.grim.grimac.utils.enums.Pose;
 import ac.grim.grimac.utils.latency.CompensatedEntities;
 import ac.grim.grimac.utils.latency.CompensatedWorld;
+import ac.grim.grimac.utils.latency.FreezeDetector;
 import ac.grim.grimac.utils.latency.LatencyUtils;
+import ac.grim.grimac.utils.math.Vector3dm;
 import ac.grim.grimac.utils.nmsutil.GetBoundingBox;
 import com.github.retrooper.packetevents.PacketEvents;
+import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.event.PacketSendEvent;
 import com.github.retrooper.packetevents.manager.server.ServerVersion;
+import com.github.retrooper.packetevents.protocol.ConnectionState;
 import com.github.retrooper.packetevents.protocol.entity.type.EntityTypes;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.protocol.player.ClientVersion;
+import com.github.retrooper.packetevents.protocol.player.GameMode;
 import com.github.retrooper.packetevents.protocol.player.User;
+import com.github.retrooper.packetevents.protocol.teleport.RelativeFlag;
+import com.github.retrooper.packetevents.protocol.world.Difficulty;
+import com.github.retrooper.packetevents.protocol.world.Location;
+import com.github.retrooper.packetevents.protocol.world.dimension.DimensionTypes;
 import com.github.retrooper.packetevents.util.Vector3d;
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerFlying;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerPositionAndLook;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerRespawn;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -48,6 +65,7 @@ import static org.mockito.Mockito.*;
 class PacketServerTeleportTest {
     private ConfigManager originalConfig;
     private PlayerDataManager originalPlayers;
+    private PlatformLoader originalLoader;
 
     @BeforeAll
     static void initialize() {
@@ -59,6 +77,7 @@ class PacketServerTeleportTest {
     void setupConfig() throws Exception {
         originalConfig = GrimAPI.INSTANCE.getConfigManager().getConfig();
         originalPlayers = GrimAPI.INSTANCE.getPlayerDataManager();
+        originalLoader = GrimAPI.INSTANCE.getLoader();
         ConfigManager config = mock(ConfigManager.class);
         when(config.getBooleanElse(anyString(), anyBoolean())).thenAnswer(c -> c.getArgument(1));
         when(config.getDoubleElse(anyString(), anyDouble())).thenAnswer(c -> c.getArgument(1));
@@ -71,6 +90,7 @@ class PacketServerTeleportTest {
     void restoreState() throws Exception {
         GrimPlayerFixture.set(GrimAPI.INSTANCE.getConfigManager(), "config", originalConfig);
         GrimPlayerFixture.set(GrimAPI.INSTANCE, "playerDataManager", originalPlayers);
+        GrimPlayerFixture.set(GrimAPI.INSTANCE, "loader", originalLoader);
         when(PacketEvents.getAPI().getServerManager().getVersion()).thenReturn(ServerVersion.V_1_21_4);
     }
 
@@ -149,6 +169,270 @@ class PacketServerTeleportTest {
                 new Vector3d(1520.5, 65.0, -1519.5), new Vector3d(1520.7, 65.0, -1519.5), true, null, null, false);
         assertDoesNotThrow(() -> phase.onPredictionComplete(new PredictionComplete(0, update, true)));
         verify(player, never()).timedOut();
+    }
+
+    @Test
+    void firstRelativeTeleportUsesTheEntityDestinationOnceAndWaitsForConfirmation() throws Exception {
+        for (ClientVersion version : List.of(ClientVersion.V_1_8, ClientVersion.V_1_16_4, ClientVersion.V_1_21_11)) {
+            GrimPlayer player = createPlayer();
+            when(player.getClientVersion()).thenReturn(version);
+            User user = registerPlayer(player);
+            var tasks = mockServerPosition(player);
+            var listener = new PacketServerTeleport();
+            var packet = mockTeleportEvent(user, ServerVersion.V_1_16_5, 2, 65, -2);
+            var original = (WrapperPlayServerPlayerPositionAndLook) packet.getLastUsedWrapper();
+            original.setRelative(RelativeFlag.X, true);
+            original.setRelative(RelativeFlag.Z, true);
+            original.setRelative(RelativeFlag.PITCH, true);
+            original.setTeleportId(42);
+            listener.onPacketSend(packet);
+            verify(packet).setCancelled(true);
+            var util = player.getSetbackTeleportUtil();
+            assertTrue(util.pendingTeleports.isEmpty());
+            assertNull(util.lastKnownGoodPosition);
+            assertTrue(util.shouldBlockMovement());
+            assertEquals(1, tasks.size());
+            tasks.remove().run();
+            var captor = org.mockito.ArgumentCaptor.forClass(WrapperPlayServerPlayerPositionAndLook.class);
+            verify(user).sendPacket(captor.capture());
+            var absolute = captor.getValue();
+            assertEquals(42, absolute.getTeleportId());
+            assertTrue(absolute.isRelativeFlag(RelativeFlag.PITCH));
+            assertFalse(absolute.isRelativeFlag(RelativeFlag.X));
+            assertFalse(absolute.isRelativeFlag(RelativeFlag.Z));
+            assertEquals(new Vector3d(1520.5, 65, -1519.5), absolute.getPosition());
+            var sent = mockTeleportEvent(user, ServerVersion.V_1_16_5, 0, 0, 0);
+            doReturn(absolute).when(sent).getLastUsedWrapper();
+            listener.onPacketSend(sent);
+            assertEquals(1, util.pendingTeleports.size());
+            assertEquals(absolute.getPosition(), util.lastKnownGoodPosition.getPos());
+            assertFalse(util.hasAcceptedSpawnTeleport);
+            player.lastTransactionReceived.set(player.lastTransactionSent.get());
+            assertTrue(util.checkTeleportQueue(1520.5, 65, -1519.5, 90, 0).isTeleport());
+            assertTrue(util.hasAcceptedSpawnTeleport);
+        }
+    }
+
+    @Test
+    void respawnRejectsOldPendingAcknowledgementsAndDefersUnanchoredRelativeAxes() throws Exception {
+        GrimPlayer player = playerInRemovedCart();
+        var tasks = mockServerPosition(player);
+        var util = player.getSetbackTeleportUtil();
+        assertTrue(util.wasRecentTeleportDestination(1520.5, 65, -1519.5));
+        player.vehicleData.vehicleTeleports.add(new IntToObjectPair<>(1, Vector3d.zero()));
+        sendRespawn(player);
+        assertTrue(player.vehicleData.vehicleTeleports.isEmpty());
+        assertFalse(util.wasRecentTeleportDestination(1520.5, 65, -1519.5));
+        assertFalse(util.checkTeleportQueue(1520.5, 65, -1519.5, 90, 0).isTeleport());
+        assertFalse(util.hasAcceptedSpawnTeleport);
+        assertNull(util.lastKnownGoodPosition);
+        assertTrue(util.pendingTeleports.isEmpty());
+        PacketSendEvent packet = mockTeleportEvent(player.user, ServerVersion.V_1_16_5, 2, 1, -2);
+        var relative = (WrapperPlayServerPlayerPositionAndLook) packet.getLastUsedWrapper();
+        relative.setRelative(RelativeFlag.X, true);
+        relative.setRelative(RelativeFlag.Y, true);
+        relative.setRelative(RelativeFlag.Z, true);
+        new PacketServerTeleport().onPacketSend(packet);
+        verify(packet).setCancelled(true);
+        assertTrue(util.shouldBlockMovement());
+        assertNull(util.lastKnownGoodPosition);
+        assertEquals(1, tasks.size());
+        tasks.remove().run();
+        var captor = org.mockito.ArgumentCaptor.forClass(WrapperPlayServerPlayerPositionAndLook.class);
+        verify(player.user).sendPacket(captor.capture());
+        assertEquals(new Vector3d(1520.5, 71, -1519.5), captor.getValue().getPosition());
+    }
+
+    @Test
+    void newerServerPositionSupersedesDeferredRelativeSpawn() throws Exception {
+        GrimPlayer player = createPlayer();
+        User user = registerPlayer(player);
+        var tasks = mockServerPosition(player);
+        var listener = new PacketServerTeleport();
+        var packet = mockTeleportEvent(user, ServerVersion.V_1_16_5, 2, 65, -2);
+        ((WrapperPlayServerPlayerPositionAndLook) packet.getLastUsedWrapper()).setRelative(RelativeFlag.X, true);
+        listener.onPacketSend(packet);
+        listener.onPacketSend(mockTeleportEvent(user, ServerVersion.V_1_16_5, 20.5, 65, -19.5));
+        tasks.remove().run();
+        verify(user, never()).sendPacket(any(WrapperPlayServerPlayerPositionAndLook.class));
+        assertEquals(1, player.getSetbackTeleportUtil().pendingTeleports.size());
+        assertEquals(20.5, player.getSetbackTeleportUtil().lastKnownGoodPosition.getPos().getX());
+    }
+
+    private static ArrayDeque<Runnable> mockServerPosition(GrimPlayer player) throws Exception {
+        ArrayDeque<Runnable> tasks = new ArrayDeque<>();
+        player.platformPlayer = mock(PlatformPlayer.class);
+        when(player.platformPlayer.isOnline()).thenReturn(true);
+        when(player.platformPlayer.getPosition()).thenReturn(new Vector3d(1520.5, 71, -1519.5));
+        PlatformLoader loader = mock(PlatformLoader.class);
+        PlatformScheduler scheduler = mock(PlatformScheduler.class);
+        EntityScheduler entities = mock(EntityScheduler.class);
+        when(loader.getScheduler()).thenReturn(scheduler);
+        when(scheduler.getEntityScheduler()).thenReturn(entities);
+        GrimPlayerFixture.set(GrimAPI.INSTANCE, "loader", loader);
+        doAnswer(call -> {
+            tasks.add(call.getArgument(2));
+            return null;
+        }).when(entities).execute(eq(player.platformPlayer), any(), any(), any(), eq(1L));
+        doAnswer(call -> {
+            call.<Runnable>getArgument(0).run();
+            return null;
+        }).when(player).runSafely(any());
+        return tasks;
+    }
+
+    private static void sendRespawn(GrimPlayer player) {
+        when(PacketEvents.getAPI().getServerManager().getVersion()).thenReturn(ServerVersion.V_1_16_5);
+        var respawn = new WrapperPlayServerRespawn(DimensionTypes.OVERWORLD, "world_spawn", Difficulty.NORMAL,
+                0L, GameMode.SURVIVAL, GameMode.SURVIVAL, false, false, WrapperPlayServerRespawn.KEEP_ALL_DATA, null, null);
+        PacketSendEvent event = mock(PacketSendEvent.class);
+        when(event.getPacketType()).thenReturn(PacketType.Play.Server.RESPAWN);
+        when(event.getUser()).thenReturn(player.user);
+        when(event.getServerVersion()).thenReturn(ServerVersion.V_1_16_5);
+        doReturn(respawn).when(event).getLastUsedWrapper();
+        List<Runnable> callbacks = new ArrayList<>();
+        when(event.getTasksAfterSend()).thenReturn(callbacks);
+        new PacketPlayerRespawn().onPacketSend(event);
+        callbacks.forEach(Runnable::run);
+    }
+
+    @Test
+    void absoluteRespawnTeleportToleratesVehicleIdPendingTransactionCleanup() throws Exception {
+        GrimPlayer player = createPlayer();
+        User user = registerPlayer(player);
+        PacketServerTeleport listener = new PacketServerTeleport();
+        listener.onPacketSend(mockTeleportEvent(user, ServerVersion.V_1_21_11, 0.5, 64.0, 0.5));
+
+        var setback = player.getSetbackTeleportUtil();
+        setback.hasAcceptedSpawnTeleport = false;
+        setback.lastKnownGoodPosition = null;
+        player.checkManager.get(Phase.class).clearAnchor();
+        player.compensatedEntities.serverPlayerVehicle = 77;
+
+        listener.onPacketSend(mockTeleportEvent(user, ServerVersion.V_1_21_11, 1520.5, 65.0, -1519.5));
+        assertEquals(new Vector3d(1520.5, 65.0, -1519.5), setback.lastKnownGoodPosition.getPos());
+        int transaction = player.lastTransactionSent.get();
+        player.lastTransactionReceived.set(transaction);
+        player.latencyUtils.handleNettySyncTransaction(transaction);
+        assertEquals(1520.2, player.boundingBox.minX, 1e-6);
+        assertEquals(-1519.8, player.boundingBox.minZ, 1e-6);
+        assertFalse(setback.hasAcceptedSpawnTeleport);
+        verify(player, never()).timedOut();
+    }
+
+    @Test
+    void modernVehiclePreservesAnExistingSafePosition() throws Exception {
+        GrimPlayer player = createPlayer();
+        User user = registerPlayer(player);
+        PacketServerTeleport listener = new PacketServerTeleport();
+        listener.onPacketSend(mockTeleportEvent(user, ServerVersion.V_1_21_11, 0.5, 64.0, 0.5));
+        player.compensatedEntities.serverPlayerVehicle = 77;
+        listener.onPacketSend(mockTeleportEvent(user, ServerVersion.V_1_21_11, 1520.5, 65.0, -1519.5));
+        assertEquals(new Vector3d(0.5, 64, 0.5), player.getSetbackTeleportUtil().lastKnownGoodPosition.getPos());
+    }
+
+    @Test
+    void relativePositionWithKnownServerAnchorAddsTheOffsetExactlyOnce() throws Exception {
+        GrimPlayer player = createPlayer();
+        User user = registerPlayer(player);
+        when(player.getClientVersion()).thenReturn(ClientVersion.V_1_16_4);
+        PacketServerTeleport listener = new PacketServerTeleport();
+        listener.onPacketSend(mockTeleportEvent(user, ServerVersion.V_1_16_5, 1520.5, 65, -1519.5));
+        PacketSendEvent next = mockTeleportEvent(user, ServerVersion.V_1_16_5, 1.0, 65, -1519.5);
+        var teleport = (WrapperPlayServerPlayerPositionAndLook) next.getLastUsedWrapper();
+        teleport.setRelative(RelativeFlag.X, true);
+        listener.onPacketSend(next);
+        assertEquals(new Vector3d(1521.5, 65, -1519.5), player.getSetbackTeleportUtil().lastKnownGoodPosition.getPos());
+    }
+
+    @Test
+    void acceptedDismountTeleportSetsSafePositionAndWalkingBoxBeforeFirstMove() throws Exception {
+        GrimPlayer player = playerInRemovedCart();
+        receivePositionAndLook(player, 1520.5);
+
+        assertTrue(player.getSetbackTeleportUtil().getRequiredSetBack().isComplete());
+        assertEquals(new Vector3d(1520.5, 65.0, -1519.5), player.getSetbackTeleportUtil().lastKnownGoodPosition.getPos());
+        assertEquals(1520.5, player.x);
+        assertEquals(65.0, player.y);
+        assertEquals(-1519.5, player.z);
+        assertEquals(player.x, player.lastX);
+        assertEquals(player.y, player.lastY);
+        assertEquals(player.z, player.lastZ);
+        assertEquals(1520.2, player.boundingBox.minX, 1e-6);
+        assertEquals(66.8, player.boundingBox.maxY, 1e-6);
+        assertEquals(-1519.8, phaseOldBB(player.checkManager.get(Phase.class)).minZ, 1e-6);
+        verify(player, never()).timedOut();
+    }
+
+    @Test
+    void mountedMovementCannotOverrideThePendingDismountDestination() throws Exception {
+        GrimPlayer player = playerInRemovedCart();
+        receivePositionAndLook(player, 1520.7);
+        assertFalse(player.getSetbackTeleportUtil().getRequiredSetBack().isComplete());
+        assertEquals(20.9, player.x);
+        assertEquals(-19.5, player.z);
+        assertEquals(1520.5, player.getSetbackTeleportUtil().lastKnownGoodPosition.getPos().getX());
+    }
+
+    @Test
+    void activeMountAndGrimSetbackKeepTheirExistingPositionHandling() throws Exception {
+        GrimPlayer mounted = playerInRemovedCart();
+        mounted.compensatedEntities.serverPlayerVehicle = 77;
+        receivePositionAndLook(mounted, 1520.5);
+        assertTrue(mounted.getSetbackTeleportUtil().getRequiredSetBack().isComplete());
+        assertEquals(20.9, mounted.x);
+
+        GrimPlayer setback = playerInRemovedCart();
+        setback.getSetbackTeleportUtil().getRequiredSetBack().setPlugin(false);
+        receivePositionAndLook(setback, 1520.5);
+        assertTrue(setback.getSetbackTeleportUtil().getRequiredSetBack().isComplete());
+        assertEquals(20.9, setback.x);
+    }
+
+    @Test
+    void aNewerTeleportPreventsCommittingAnOlderConfirmation() throws Exception {
+        GrimPlayer player = playerInRemovedCart();
+        new PacketServerTeleport().onPacketSend(mockTeleportEvent(player.user, ServerVersion.V_1_16_5, 5, 65, 5));
+        receivePositionAndLook(player, 1520.5);
+        assertFalse(player.getSetbackTeleportUtil().getRequiredSetBack().isComplete());
+        assertEquals(20.9, player.x);
+        assertEquals(5, player.getSetbackTeleportUtil().lastKnownGoodPosition.getPos().getX());
+    }
+
+    private GrimPlayer playerInRemovedCart() throws Exception {
+        GrimPlayer player = createPlayer();
+        when(player.getClientVersion()).thenReturn(ClientVersion.V_1_16_4);
+        User user = registerPlayer(player);
+        player.clientVelocity = new Vector3dm();
+        GrimPlayerFixture.set(player, "freezeDetector", mock(FreezeDetector.class));
+        GrimPlayerFixture.set(player, "queuedBreaks", new ArrayDeque<>());
+        GrimPlayerFixture.set(player, "placeUseItemPackets", new ArrayDeque<>());
+        GrimPlayerFixture.set(player, "filterMojangStupidityOnMojangStupidity", new Vector3dm());
+        PacketServerTeleport listener = new PacketServerTeleport();
+        listener.onPacketSend(mockTeleportEvent(user, ServerVersion.V_1_16_5, 20.9, 65, -19.5));
+        player.lastTransactionReceived.set(player.lastTransactionSent.get());
+        assertTrue(player.getSetbackTeleportUtil().checkTeleportQueue(20.9, 65, -19.5, 90, 0).isTeleport());
+
+        // The server has removed the cart but its compensated entity is still present.
+        PacketEntity minecart = player.compensatedEntities.addEntity(
+                77, UUID.randomUUID(), EntityTypes.MINECART, new Vector3d(20.9, 65, -19.5), 0f, 0);
+        player.compensatedEntities.self.mount(minecart);
+        when(player.inVehicle()).thenReturn(true);
+        player.compensatedEntities.serverPlayerVehicle = null;
+        listener.onPacketSend(mockTeleportEvent(user, ServerVersion.V_1_16_5, 1520.5, 65, -1519.5));
+        player.lastTransactionReceived.set(player.lastTransactionSent.get());
+        return player;
+    }
+
+    private static void receivePositionAndLook(GrimPlayer player, double x) {
+        PacketReceiveEvent packet = mock(PacketReceiveEvent.class);
+        when(packet.getUser()).thenReturn(player.user);
+        when(packet.getConnectionState()).thenReturn(ConnectionState.PLAY);
+        when(packet.getClientVersion()).thenReturn(ClientVersion.V_1_16_4);
+        when(packet.getPacketType()).thenReturn(PacketType.Play.Client.PLAYER_POSITION_AND_ROTATION);
+        doReturn(new WrapperPlayClientPlayerFlying(true, true, false, new Location(x, 65, -1519.5, 90, 0)))
+                .when(packet).getLastUsedWrapper();
+        new CheckManagerListener().onPacketReceive(packet);
     }
 
     @Test
