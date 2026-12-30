@@ -39,7 +39,10 @@ class BukkitPacketLoopSchedulerTest {
 
         public void customSchedule(DummyPacketListener listener, DummyPacket packet) {
         }
+    }
 
+    // Keep the two platform signatures on separate processors. Class.getMethods() has no defined order.
+    static final class DummyFoliaProcessor {
         public boolean foliaSchedule(DummyPacketListener listener, DummyPacket packet) {
             return true;
         }
@@ -103,10 +106,12 @@ class BukkitPacketLoopSchedulerTest {
 
     @Test
     void adaptedMethodHandleDropsBooleanReturnLikeFoliaScheduleIfPossible() throws Throwable {
-        Method foliaMethod = DummyPacketProcessor.class.getMethod("foliaSchedule", DummyPacketListener.class, DummyPacket.class);
+        Method foliaMethod = BukkitPacketLoopScheduler.findScheduleIfPossibleMethod(
+                DummyFoliaProcessor.class, DummyPacketListener.class, DummyPacket.class, false);
+        assertEquals("foliaSchedule", foliaMethod.getName());
         MethodHandle handle = MethodHandles.lookup().unreflect(foliaMethod)
                 .asType(MethodType.methodType(void.class, Object.class, Object.class, Object.class));
-        Object processor = new DummyPacketProcessor();
+        Object processor = new DummyFoliaProcessor();
         Object listener = new DummyPacketListener() {};
         Object packet = new DummyPacket() {
             @Override
