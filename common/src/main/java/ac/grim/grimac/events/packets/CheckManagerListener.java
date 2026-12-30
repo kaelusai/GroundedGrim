@@ -513,6 +513,7 @@ public class CheckManagerListener extends PacketListenerAbstract {
         double prevLastX = player.lastX;
         double prevLastY = player.lastY;
         double prevLastZ = player.lastZ;
+        var prevBoundingBox = player.boundingBox;
 
         try {
             handlePlayPacketReceive(event, player);
@@ -524,6 +525,7 @@ public class CheckManagerListener extends PacketListenerAbstract {
             player.lastX = prevLastX;
             player.lastY = prevLastY;
             player.lastZ = prevLastZ;
+            player.boundingBox = prevBoundingBox;
             if (player.uncertaintyHandler != null) {
                 player.uncertaintyHandler.lastHorizontalOffset = 0;
                 player.uncertaintyHandler.lastVerticalOffset = 0;
