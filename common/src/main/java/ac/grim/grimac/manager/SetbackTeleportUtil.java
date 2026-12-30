@@ -78,6 +78,8 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
     // It is set by both bukkit and netty due to going on the bukkit thread to setback players
     @Getter
     private SetBackData requiredSetBack = null;
+    @Getter
+    private boolean firstPositionSent;
     private long lastWorldResync = 0;
     private final SetbackGravityStepper gravityStepper = new SetbackGravityStepper();
     private PreSetbackSnapshot lastSafeSnapshot;
@@ -88,6 +90,9 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
 
     @Override
     public void onPredictionComplete(final PredictionComplete predictionComplete) {
+        // Old-world movement must not create a safe position between respawn and the next teleport.
+        if (!hasAcceptedSpawnTeleport && lastKnownGoodPosition == null) return;
+
         // Grab friction now when we know player on ground and other variables
         Vector3dm afterTickFriction = player.clientVelocity.clone();
 
@@ -538,7 +543,7 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
                 player.checkManager.get(BadPacketsN.class).flag();
                 pendingTeleports.poll();
                 // A newer server teleport owns requiredSetBack until it too is ignored.
-                if (pendingTeleports.isEmpty()) {
+                if (pendingTeleports.isEmpty() && requiredSetBack != null) {
                     requiredSetBack.setPlugin(false);
                     requiredSetBack = gravityStepper.advanceIgnoredSetback(player, requiredSetBack, System.currentTimeMillis());
                     sendSetback(requiredSetBack);
@@ -605,11 +610,17 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
         return requiredSetBack != null && !requiredSetBack.isComplete();
     }
 
-    /**
-     * When the player is inside an unloaded chunk, they simply fall through the void which shouldn't be checked
-     *
-     * @return Whether the player has loaded the chunk and accepted a teleport to correct movement or not
-     */
+    // Keep firstPositionSent across respawn. Only the initial login seeds Phase synchronously.
+    public void resetForRespawn() {
+        pendingTeleports.clear();
+        player.vehicleData.vehicleTeleports.clear();
+        recentTeleports.clear();
+        requiredSetBack = null;
+        lastKnownGoodPosition = null;
+        hasAcceptedSpawnTeleport = false;
+        resetGravityChain();
+    }
+
     public void resetGravityChain() {
         gravityStepper.reset();
         lastSafeSnapshot = null;
@@ -647,6 +658,7 @@ public class SetbackTeleportUtil extends GrimProcessor implements PostPrediction
                 transaction,
                 teleportId
         );
+        firstPositionSent = true;
         pendingTeleports.add(data);
 
         Vector3d safePosition = new Vector3d(position.getX(), position.getY(), position.getZ());

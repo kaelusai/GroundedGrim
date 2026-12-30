@@ -75,15 +75,7 @@ public class PacketPlayerWindow extends PacketListenerAbstract {
 
     @Override
     public void onPacketSend(PacketSendEvent event) {
-        if (event.getPacketType() == PacketType.Play.Server.RESPAWN) {
-            GrimPlayer player = GrimAPI.INSTANCE.getPlayerDataManager().getPlayer(event.getUser());
-            if (player == null) return;
-
-            player.sendTransaction();
-
-            player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get(),
-                    () -> handleInventoryClose(player, InventoryDesyncStatus.NOT_DESYNCED));
-        } else if (event.getPacketType() == PacketType.Play.Server.OPEN_WINDOW) {
+        if (event.getPacketType() == PacketType.Play.Server.OPEN_WINDOW) {
             WrapperPlayServerOpenWindow wrapper = new WrapperPlayServerOpenWindow(event);
 
             GrimPlayer player = GrimAPI.INSTANCE.getPlayerDataManager().getPlayer(event.getUser());
@@ -130,7 +122,7 @@ public class PacketPlayerWindow extends PacketListenerAbstract {
         player.hasInventoryOpen = true;
     }
 
-    private void handleInventoryClose(GrimPlayer player, InventoryDesyncStatus desyncStatus) {
+    static void handleInventoryClose(GrimPlayer player, InventoryDesyncStatus desyncStatus) {
         player.hasInventoryOpen = false;
         player.inventoryDesyncStatus = desyncStatus;
     }

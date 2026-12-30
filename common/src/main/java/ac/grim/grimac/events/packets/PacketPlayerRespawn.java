@@ -13,6 +13,7 @@ import ac.grim.grimac.utils.data.SprintingState;
 import ac.grim.grimac.utils.data.TrackerData;
 import ac.grim.grimac.utils.data.packetentity.PacketEntitySelf;
 import ac.grim.grimac.utils.enums.Pose;
+import ac.grim.grimac.utils.inventory.InventoryDesyncStatus;
 import ac.grim.grimac.utils.math.Vector3dm;
 import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.event.PacketListenerAbstract;
@@ -23,9 +24,7 @@ import com.github.retrooper.packetevents.protocol.entity.type.EntityTypes;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.protocol.player.ClientVersion;
 import com.github.retrooper.packetevents.util.Vector3d;
-import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerJoinGame;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerRespawn;
-import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerUpdateHealth;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.Objects;
@@ -51,14 +50,12 @@ import java.util.Objects;
 // TODO update for 1.20.2-
 public class PacketPlayerRespawn extends PacketListenerAbstract {
 
-    private static final boolean IGNORE_SAME_VALUE_HEALTH_UPDATE = PacketEvents.getAPI().getServerManager().getVersion().isOlderThan(ServerVersion.V_1_9);
-
     private static final byte KEEP_ATTRIBUTES = 1;
     private static final byte KEEP_TRACKED_DATA = 2;
-    private static final byte KEEP_ALL = 3;
 
     public PacketPlayerRespawn() {
-        super(PacketListenerPriority.HIGH);
+        // Observe cancellation by HIGHEST listeners before changing any send-side state.
+        super(PacketListenerPriority.MONITOR);
     }
 
     private boolean hasFlag(WrapperPlayServerRespawn respawn, byte flag) {
@@ -81,93 +78,7 @@ public class PacketPlayerRespawn extends PacketListenerAbstract {
 
     @Override
     public void onPacketSend(PacketSendEvent event) {
-        if (event.getPacketType() == PacketType.Play.Server.UPDATE_HEALTH) {
-            WrapperPlayServerUpdateHealth health = new WrapperPlayServerUpdateHealth(event);
-
-            GrimPlayer player = GrimAPI.INSTANCE.getPlayerDataManager().getPlayer(event.getUser());
-            if (player == null) return;
-
-            if (health.getFood() > 20) {
-                health.setFood(20);
-                event.markForReEncode(true);
-            } else if (health.getFood() < 0) {
-                health.setFood(0);
-                event.markForReEncode(true);
-            }
-
-            byte newFood = (byte) health.getFood();
-            boolean isDead = health.getHealth() <= 0;
-
-            if (player.packetStateData.lastFood == newFood
-                    && !isDead // BadPacketsM needs all packets where the player dies for accuracy
-                    && !player.packetStateData.lastHealthUpdateWasDead
-                    && IGNORE_SAME_VALUE_HEALTH_UPDATE)
-                return;
-
-            player.packetStateData.lastFood = newFood;
-            player.packetStateData.lastHealthUpdateWasDead = isDead;
-
-            player.sendTransaction();
-
-            if (newFood == 20) { // Split so transaction before packet
-                player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get(), () -> player.food = 20);
-            } else { // Split so transaction after packet
-                player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get() + 1, () -> player.food = newFood);
-            }
-
-            if (isDead) {
-                player.packetStateData.nextMetaUseSeq();
-                player.packetStateData.nextClientUseSeq();
-                player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get(), () -> {
-                    player.compensatedEntities.self.isDead = true;
-                    player.hasRotatedSinceSpawn = false;
-                    player.packetStateData.resetItemUseState();
-                    player.checkManager.get(BadPacketsM.class).onDeath();
-                    AirStuck airStuck = player.checkManager.get(AirStuck.class);
-                    if (airStuck != null) airStuck.onDeath();
-                    ElytraN elytraN = player.checkManager.get(ElytraN.class);
-                    if (elytraN != null) elytraN.onDeath();
-                });
-            } else {
-                player.latencyUtils.addRealTimeTask(player.lastTransactionSent.get() + 1, () -> player.compensatedEntities.self.isDead = false);
-            }
-
-            event.getTasksAfterSend().add(player::sendTransaction);
-        }
-
-        if (event.getPacketType() == PacketType.Play.Server.JOIN_GAME) {
-            GrimPlayer player = GrimAPI.INSTANCE.getPlayerDataManager().getPlayer(event.getUser());
-            if (player == null) return;
-
-            WrapperPlayServerJoinGame joinGame = new WrapperPlayServerJoinGame(event);
-            player.gamemode = joinGame.getGameMode();
-            player.entityID = joinGame.getEntityId();
-            player.dimensionType = joinGame.getDimensionType();
-            player.worldName = joinGame.getWorldName();
-            player.packetStateData.serverDimensionType = joinGame.getDimensionType();
-            player.packetStateData.serverWorldName = joinGame.getWorldName();
-
-            if (player.fireworks != null) {
-                player.fireworks.clearServerState();
-                if (player.lastTransactionSent.get() > 0 && player.latencyUtils != null) {
-                    player.addRealTimeTaskNext(player.fireworks::clear);
-                    event.getTasksAfterSend().add(player::sendTransaction);
-                }
-            }
-            // The client creates a new level on every login packet, which restarts its sequence
-            player.checkManager.get(BadPacketsH.class).onWorldChange();
-
-            if (player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_15)
-                    && event.getServerVersion().isNewerThanOrEquals(ServerVersion.V_1_15)) {
-                player.packetStateData.showsDeathScreen = joinGame.isRespawnScreenEnabled();
-            }
-
-            if (PacketEvents.getAPI().getServerManager().getVersion().isOlderThan(ServerVersion.V_1_17))
-                return;
-            player.compensatedWorld.setDimension(joinGame.getDimensionType(), event.getUser());
-        }
-
-        if (event.getPacketType() == PacketType.Play.Server.RESPAWN) {
+        if (event.getPacketType() == PacketType.Play.Server.RESPAWN && !event.isCancelled()) {
             WrapperPlayServerRespawn respawn = new WrapperPlayServerRespawn(event);
 
             GrimPlayer player = GrimAPI.INSTANCE.getPlayerDataManager().getPlayer(event.getUser());
@@ -178,12 +89,9 @@ public class PacketPlayerRespawn extends PacketListenerAbstract {
             player.packetStateData.nextMetaUseSeq();
             player.packetStateData.nextClientUseSeq();
 
-            // Force the player to accept a teleport before respawning
-            // (We won't process movements until they accept a teleport, we won't let movements though either)
-            // Also invalidate previous positions
-            player.getSetbackTeleportUtil().hasAcceptedSpawnTeleport = false;
-            player.getSetbackTeleportUtil().lastKnownGoodPosition = null;
-            player.getSetbackTeleportUtil().resetGravityChain();
+            player.getSetbackTeleportUtil().resetForRespawn();
+            // Mount packets update this ID on send. A delayed reset would erase a new mount.
+            player.compensatedEntities.serverPlayerVehicle = null;
             player.compensatedWorld.clearBlockBreakTarget();
             if (player.checkManager != null) {
                 AirStuck airStuck = player.checkManager.get(AirStuck.class);
@@ -204,7 +112,10 @@ public class PacketPlayerRespawn extends PacketListenerAbstract {
                 player.fireworks.clearServerState();
             }
 
-            player.addRealTimeTaskNow(player.cameraEntity::reset);
+            player.addRealTimeTaskNow(() -> {
+                PacketPlayerWindow.handleInventoryClose(player, InventoryDesyncStatus.NOT_DESYNCED);
+                player.cameraEntity.reset();
+            });
 
             player.addRealTimeTaskNext(() -> {
                 // From 1.16 to 1.19, this doesn't get set to false for whatever reason
@@ -278,7 +189,6 @@ public class PacketPlayerRespawn extends PacketListenerAbstract {
                 player.dimensionType = respawn.getDimensionType();
                 player.worldName = respawn.getWorldName().orElse(null);
 
-                player.compensatedEntities.serverPlayerVehicle = null; // All entities get removed on respawn
                 player.compensatedEntities.untrackedVehicle = null;
                 player.compensatedEntities.self = new PacketEntitySelf(player, player.compensatedEntities.self);
                 player.compensatedEntities.selfTrackedEntity = new TrackerData(0, 0, 0, 0, 0, EntityTypes.PLAYER, player.lastTransactionSent.get());
