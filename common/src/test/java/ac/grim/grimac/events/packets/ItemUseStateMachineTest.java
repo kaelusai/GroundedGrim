@@ -264,7 +264,7 @@ class ItemUseStateMachineTest {
         List<Runnable> afterSend = new ArrayList<>();
         PacketSendEvent healthEvent = mockSendEvent(PacketType.Play.Server.UPDATE_HEALTH,
                 new WrapperPlayServerUpdateHealth(0.0F, 18, 0.0F), afterSend);
-        new PacketPlayerRespawn().onPacketSend(healthEvent);
+        new PacketPlayerJoinAndHealth().onPacketSend(healthEvent);
         int markedTx = player.lastTransactionSent.get();
         afterSend.forEach(Runnable::run);
 

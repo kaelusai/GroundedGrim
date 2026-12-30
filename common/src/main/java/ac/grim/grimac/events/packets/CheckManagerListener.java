@@ -513,6 +513,7 @@ public class CheckManagerListener extends PacketListenerAbstract {
         double prevLastX = player.lastX;
         double prevLastY = player.lastY;
         double prevLastZ = player.lastZ;
+        var prevBoundingBox = player.boundingBox;
 
         try {
             handlePlayPacketReceive(event, player);
@@ -524,6 +525,7 @@ public class CheckManagerListener extends PacketListenerAbstract {
             player.lastX = prevLastX;
             player.lastY = prevLastY;
             player.lastZ = prevLastZ;
+            player.boundingBox = prevBoundingBox;
             if (player.uncertaintyHandler != null) {
                 player.uncertaintyHandler.lastHorizontalOffset = 0;
                 player.uncertaintyHandler.lastVerticalOffset = 0;
@@ -897,6 +899,29 @@ public class CheckManagerListener extends PacketListenerAbstract {
         player.packetStateData.lastTeleportWasPlugin = false;
     }
 
+    private static boolean applyConfirmedDismount(GrimPlayer player, PositionUpdate update) {
+        // The server can remove a vehicle and send a teleport before the compensated mount is cleared.
+        // Only use the current, accepted destination that was sent as absolute on the wire.
+        SetBackData accepted = update.getSetback();
+        TeleportData sent = update.getTeleportData();
+        if (!player.inVehicle() || player.compensatedEntities.serverPlayerVehicle != null
+                || player.compensatedEntities.untrackedVehicle != null
+                || accepted == null || !accepted.isPlugin() || !accepted.isComplete()
+                || accepted != player.getSetbackTeleportUtil().getRequiredSetBack()
+                || sent == null || sent.isRelativePos()
+                || sent.getTransaction() != accepted.getTeleportData().getTransaction()
+                || !sent.getLocation().equals(accepted.getTeleportData().getLocation())) {
+            return false;
+        }
+
+        Vector3d destination = VectorUtils.clampVector(accepted.getTeleportData().getLocation());
+        player.x = player.lastX = destination.getX();
+        player.y = player.lastY = destination.getY();
+        player.z = player.lastZ = destination.getZ();
+        player.boundingBox = GetBoundingBox.getPlayerBoundingBox(player, player.x, player.y, player.z);
+        return true;
+    }
+
     private static void handleFlying(GrimPlayer player, double x, double y, double z, float yaw, float pitch, boolean hasPosition, boolean hasLook, boolean onGround, @NotNull TeleportAcceptData teleportData) {
         Objects.requireNonNull(player, "player");
         Objects.requireNonNull(teleportData, "teleportData");
@@ -1000,10 +1025,12 @@ public class CheckManagerListener extends PacketListenerAbstract {
 
                 player.checkManager.onPositionUpdate(update);
             } else if (update.isTeleport()) { // Mojang doesn't use their own exit vehicle field to leave vehicles, manually call the setback handler
+                boolean dismounted = applyConfirmedDismount(player, update);
                 player.getSetbackTeleportUtil().onPredictionComplete(new PredictionComplete(0, update, true));
                 Phase phase = player.checkManager != null ? player.checkManager.get(Phase.class) : null;
                 if (phase != null) {
-                    phase.resetOldBB(GetBoundingBox.getCollisionBoxForPlayer(player, clampVector.getX(), clampVector.getY(), clampVector.getZ()));
+                    phase.resetOldBB(dismounted ? player.boundingBox
+                            : GetBoundingBox.getCollisionBoxForPlayer(player, clampVector.getX(), clampVector.getY(), clampVector.getZ()));
                 }
             }
         } else if (predictWithheldGlide && player.isGliding && player.wasGliding && !player.inVehicle()

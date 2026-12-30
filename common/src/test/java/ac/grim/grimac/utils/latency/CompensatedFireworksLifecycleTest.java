@@ -8,6 +8,7 @@ import ac.grim.grimac.checks.impl.badpackets.BadPacketsH;
 import ac.grim.grimac.checks.impl.badpackets.BadPacketsM;
 import ac.grim.grimac.checks.impl.elytra.ElytraFrequency;
 import ac.grim.grimac.events.packets.PacketEntityReplication;
+import ac.grim.grimac.events.packets.PacketPlayerJoinAndHealth;
 import ac.grim.grimac.events.packets.PacketPlayerRespawn;
 import ac.grim.grimac.manager.LastInstanceManager;
 import ac.grim.grimac.manager.SetbackTeleportUtil;
@@ -64,6 +65,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -179,6 +181,26 @@ class CompensatedFireworksLifecycleTest {
     }
 
     @Test
+    void respawnClosesThePreviousWindowButDoesNotEraseANewerServerMountOnAck() {
+        setServerVersion(ServerVersion.V_1_16);
+        when(player.getClientVersion()).thenReturn(ClientVersion.V_1_16);
+        player.hasInventoryOpen = true;
+        player.compensatedEntities.serverPlayerVehicle = 12;
+        var respawn = new WrapperPlayServerRespawn(DimensionTypes.OVERWORLD, "world_spawn", Difficulty.NORMAL,
+                0L, GameMode.SURVIVAL, GameMode.SURVIVAL, false, false, WrapperPlayServerRespawn.KEEP_ALL_DATA, null, null);
+        List<Runnable> afterSend = new ArrayList<>();
+        new PacketPlayerRespawn().onPacketSend(mockSendEvent(PacketType.Play.Server.RESPAWN, respawn, afterSend));
+        assertNull(player.compensatedEntities.serverPlayerVehicle);
+        assertTrue(player.hasInventoryOpen);
+        afterSend.forEach(Runnable::run);
+        player.compensatedEntities.serverPlayerVehicle = 77;
+
+        ack(player.lastTransactionSent.get());
+        assertFalse(player.hasInventoryOpen);
+        assertEquals(77, player.compensatedEntities.serverPlayerVehicle);
+    }
+
+    @Test
     void crossWorldRespawnClearsFireworksOnNextTxAndPreservesNewWorldRocket() {
         setServerVersion(ServerVersion.V_1_16);
         when(player.getClientVersion()).thenReturn(ClientVersion.V_1_16);
@@ -240,7 +262,7 @@ class CompensatedFireworksLifecycleTest {
                 false, true, false, false, false, null, 0, false);
 
         List<Runnable> afterSend = new ArrayList<>();
-        new PacketPlayerRespawn().onPacketSend(mockSendEvent(PacketType.Play.Server.JOIN_GAME, joinGame, afterSend));
+        new PacketPlayerJoinAndHealth().onPacketSend(mockSendEvent(PacketType.Play.Server.JOIN_GAME, joinGame, afterSend));
         assertTrue(fireworks.hasFirework(300));
         assertEquals(1, afterSend.size());
 
@@ -256,7 +278,7 @@ class CompensatedFireworksLifecycleTest {
         // Fresh login (lastTransactionSent == 0) skips unnecessary post-send transaction
         player.lastTransactionSent.set(0);
         List<Runnable> freshAfterSend = new ArrayList<>();
-        new PacketPlayerRespawn().onPacketSend(mockSendEvent(PacketType.Play.Server.JOIN_GAME, joinGame, freshAfterSend));
+        new PacketPlayerJoinAndHealth().onPacketSend(mockSendEvent(PacketType.Play.Server.JOIN_GAME, joinGame, freshAfterSend));
         assertTrue(freshAfterSend.isEmpty());
     }
 
