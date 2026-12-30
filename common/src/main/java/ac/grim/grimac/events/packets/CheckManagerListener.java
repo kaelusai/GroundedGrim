@@ -3,6 +3,7 @@ package ac.grim.grimac.events.packets;
 import ac.grim.grimac.GrimAPI;
 import ac.grim.grimac.checks.impl.badpackets.BadPacketsB;
 import ac.grim.grimac.checks.impl.misc.PacketLogger;
+import ac.grim.grimac.checks.impl.prediction.Phase;
 import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.predictionengine.PlayerBaseTick;
 import ac.grim.grimac.utils.anticheat.update.*;
@@ -1000,6 +1001,10 @@ public class CheckManagerListener extends PacketListenerAbstract {
                 player.checkManager.onPositionUpdate(update);
             } else if (update.isTeleport()) { // Mojang doesn't use their own exit vehicle field to leave vehicles, manually call the setback handler
                 player.getSetbackTeleportUtil().onPredictionComplete(new PredictionComplete(0, update, true));
+                Phase phase = player.checkManager != null ? player.checkManager.get(Phase.class) : null;
+                if (phase != null) {
+                    phase.resetOldBB(GetBoundingBox.getCollisionBoxForPlayer(player, clampVector.getX(), clampVector.getY(), clampVector.getZ()));
+                }
             }
         } else if (predictWithheldGlide && player.isGliding && player.wasGliding && !player.inVehicle()
                 && !player.isExemptElytra() && !player.packetStateData.lastPacketWasTeleport

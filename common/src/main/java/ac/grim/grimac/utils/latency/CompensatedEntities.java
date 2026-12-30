@@ -94,6 +94,9 @@ public class CompensatedEntities {
         }
 
         for (PacketEntity passenger : new ArrayList<>(entity.passengers)) {
+            if (passenger == this.self) {
+                player.vehicleData.wasVehicleSwitch = true;
+            }
             passenger.eject();
         }
     }

@@ -1,58 +1,203 @@
 package ac.grim.grimac.events.packets;
 
-import ac.grim.grimac.checks.impl.prediction.Phase;
 import ac.grim.grimac.GrimAPI;
 import ac.grim.grimac.api.config.ConfigManager;
+import ac.grim.grimac.checks.impl.prediction.Phase;
 import ac.grim.grimac.manager.CheckManager;
+import ac.grim.grimac.manager.SetbackTeleportUtil;
 import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.testutil.GrimPlayerFixture;
+import ac.grim.grimac.utils.anticheat.PlayerDataManager;
+import ac.grim.grimac.utils.anticheat.update.PositionUpdate;
+import ac.grim.grimac.utils.anticheat.update.PredictionComplete;
 import ac.grim.grimac.utils.collisions.datatypes.SimpleCollisionBox;
-import org.junit.jupiter.api.BeforeAll;
+import ac.grim.grimac.utils.data.VehicleData;
+import ac.grim.grimac.utils.data.packetentity.PacketEntity;
+import ac.grim.grimac.utils.data.packetentity.PacketEntitySelf;
+import ac.grim.grimac.utils.enums.Pose;
+import ac.grim.grimac.utils.latency.CompensatedEntities;
+import ac.grim.grimac.utils.latency.CompensatedWorld;
+import ac.grim.grimac.utils.latency.LatencyUtils;
+import ac.grim.grimac.utils.nmsutil.GetBoundingBox;
+import com.github.retrooper.packetevents.PacketEvents;
+import com.github.retrooper.packetevents.event.PacketSendEvent;
+import com.github.retrooper.packetevents.manager.server.ServerVersion;
+import com.github.retrooper.packetevents.protocol.entity.type.EntityTypes;
+import com.github.retrooper.packetevents.protocol.packettype.PacketType;
+import com.github.retrooper.packetevents.protocol.player.ClientVersion;
+import com.github.retrooper.packetevents.protocol.player.User;
+import com.github.retrooper.packetevents.util.Vector3d;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerPositionAndLook;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
-import static org.mockito.Mockito.anyBoolean;
-import static org.mockito.Mockito.anyString;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.*;
 
 class PacketServerTeleportTest {
     private ConfigManager originalConfig;
+    private PlayerDataManager originalPlayers;
 
     @BeforeAll
     static void initialize() {
         GrimPlayerFixture.initializePacketEvents();
+        assertNotNull(CompensatedWorld.blockVersion);
     }
 
-    @org.junit.jupiter.api.BeforeEach
+    @BeforeEach
     void setupConfig() throws Exception {
         originalConfig = GrimAPI.INSTANCE.getConfigManager().getConfig();
+        originalPlayers = GrimAPI.INSTANCE.getPlayerDataManager();
         ConfigManager config = mock(ConfigManager.class);
         when(config.getBooleanElse(anyString(), anyBoolean())).thenAnswer(c -> c.getArgument(1));
-        when(config.getDoubleElse(anyString(), org.mockito.ArgumentMatchers.anyDouble())).thenAnswer(c -> c.getArgument(1));
-        when(config.getIntElse(anyString(), org.mockito.ArgumentMatchers.anyInt())).thenAnswer(c -> c.getArgument(1));
-        when(config.getStringElse(anyString(), org.mockito.ArgumentMatchers.anyString())).thenAnswer(c -> c.getArgument(1));
+        when(config.getDoubleElse(anyString(), anyDouble())).thenAnswer(c -> c.getArgument(1));
+        when(config.getIntElse(anyString(), anyInt())).thenAnswer(c -> c.getArgument(1));
+        when(config.getStringElse(anyString(), anyString())).thenAnswer(c -> c.getArgument(1));
         GrimPlayerFixture.set(GrimAPI.INSTANCE.getConfigManager(), "config", config);
     }
 
     @AfterEach
-    void restoreConfig() throws Exception {
+    void restoreState() throws Exception {
         GrimPlayerFixture.set(GrimAPI.INSTANCE.getConfigManager(), "config", originalConfig);
+        GrimPlayerFixture.set(GrimAPI.INSTANCE, "playerDataManager", originalPlayers);
+        when(PacketEvents.getAPI().getServerManager().getVersion()).thenReturn(ServerVersion.V_1_21_4);
     }
 
     @Test
-    void firstPositionAnchorsPhaseBeforeTheFirstMovementPacket() throws Exception {
-        GrimPlayer player = GrimPlayerFixture.player();
-        player.pose = ac.grim.grimac.utils.enums.Pose.STANDING;
-        player.boundingBox = new SimpleCollisionBox(0, 0, 0, 0.6, 1.8, 0.6);
+    void firstPositionSeedsPhaseWithoutTouchingWorldOrBorder() throws Exception {
+        GrimPlayer player = createPlayer();
+        Phase phase = player.checkManager.get(Phase.class);
 
-        Phase phase = new Phase(player);
+        PacketServerTeleport.initializeFirstPosition(player, 1520.5, 65.0, -1519.5, 90.0f, 0.0f);
+        verify(player.checkManager, never()).get(PacketWorldBorder.class);
+
+        assertEquals(1520.2, player.boundingBox.minX, 1e-6);
+        assertEquals(65.0, player.boundingBox.minY, 1e-6);
+        assertEquals(-1519.8, player.boundingBox.minZ, 1e-6);
+
+        player.boundingBox = GetBoundingBox.getCollisionBoxForPlayer(player, 1520.7, 65.0, -1519.5);
+        PositionUpdate update = new PositionUpdate(
+                new Vector3d(1520.5, 65.0, -1519.5), new Vector3d(1520.7, 65.0, -1519.5), true, null, null, false);
+        assertDoesNotThrow(() -> phase.onPredictionComplete(new PredictionComplete(0, update, true)));
+        verify(player, never()).timedOut();
+
+        SimpleCollisionBox anchored = phaseOldBB(phase);
+        assertNotNull(anchored);
+        assertEquals(1520.4, anchored.minX, 1e-6);
+        assertEquals(65.0, anchored.minY, 1e-6);
+        assertEquals(-1519.8, anchored.minZ, 1e-6);
+    }
+
+    @Test
+    void firstPositionIgnoresNonFiniteCoordsAndLegacy17AppliesEyeHeightOffset() throws Exception {
+        GrimPlayer player = createPlayer();
+        PacketServerTeleport.initializeFirstPosition(player, Double.NaN, 65.0, Double.POSITIVE_INFINITY, 0f, 0f);
+        assertEquals(0.0, player.x, 1e-6);
+        assertEquals(0.0, player.z, 1e-6);
+
+        User user = registerPlayer(player);
+        PacketSendEvent event = mockTeleportEvent(user, ServerVersion.V_1_7_10, 100.5, 66.62, -100.5);
+        new PacketServerTeleport().onPacketSend(event);
+
+        assertEquals(100.5, player.x, 1e-6);
+        assertEquals(65.0, player.y, 1e-6);
+        assertEquals(-100.5, player.z, 1e-6);
+        assertEquals(65.0, player.boundingBox.minY, 1e-6);
+    }
+
+    @Test
+    void doubleJoinAndPostRespawnTeleportSeedAtTransactionOrder() throws Exception {
+        GrimPlayer player = createPlayer();
+        User user = registerPlayer(player);
+        Phase phase = player.checkManager.get(Phase.class);
+        PacketServerTeleport listener = new PacketServerTeleport();
+
+        PacketSendEvent first = mockTeleportEvent(user, ServerVersion.V_1_21_11, 0.5, 64.0, 0.5);
+        listener.onPacketSend(first);
+        first.getTasksAfterSend().forEach(Runnable::run);
+
+        phase.clearAnchor();
+        assertNull(phaseOldBB(phase));
+
+        PacketSendEvent second = mockTeleportEvent(user, ServerVersion.V_1_21_11, 1520.5, 65.0, -1519.5);
+        listener.onPacketSend(second);
+        int secondTx = player.lastTransactionSent.get();
+        second.getTasksAfterSend().forEach(Runnable::run);
+
+        assertEquals(0.2, player.boundingBox.minX, 1e-6);
+
+        player.lastTransactionReceived.set(secondTx);
+        player.latencyUtils.handleNettySyncTransaction(secondTx);
+
+        assertEquals(1520.2, player.boundingBox.minX, 1e-6);
+        assertEquals(65.0, player.boundingBox.minY, 1e-6);
+        assertEquals(-1519.8, player.boundingBox.minZ, 1e-6);
+
+        player.boundingBox = GetBoundingBox.getCollisionBoxForPlayer(player, 1520.7, 65.0, -1519.5);
+        PositionUpdate update = new PositionUpdate(
+                new Vector3d(1520.5, 65.0, -1519.5), new Vector3d(1520.7, 65.0, -1519.5), true, null, null, false);
+        assertDoesNotThrow(() -> phase.onPredictionComplete(new PredictionComplete(0, update, true)));
+        verify(player, never()).timedOut();
+    }
+
+    @Test
+    void removingRiddenVehicleMarksVehicleSwitch() throws Exception {
+        GrimPlayer player = createPlayer();
+        PacketEntity minecart = player.compensatedEntities.addEntity(
+                77, UUID.randomUUID(), EntityTypes.MINECART, new Vector3d(10, 64, 10), 0f, 0);
+        player.compensatedEntities.self.mount(minecart);
+        player.vehicleData.wasVehicleSwitch = false;
+
+        player.compensatedEntities.removeEntity(77);
+
+        assertTrue(player.vehicleData.wasVehicleSwitch);
+        assertNull(player.compensatedEntities.self.getRiding());
+    }
+
+    @Test
+    void oversizedSweptBoxSkipsTunnelingCheckInsteadOfDisconnecting() throws Exception {
+        GrimPlayer player = createPlayer();
+        Phase phase = player.checkManager.get(Phase.class);
+        player.getSetbackTeleportUtil().hasAcceptedSpawnTeleport = true;
+
+        player.boundingBox = GetBoundingBox.getCollisionBoxForPlayer(player, 1520.5, 65.0, -1519.5);
+        PositionUpdate update = new PositionUpdate(
+                new Vector3d(0.0, 0.0, 0.0), new Vector3d(1520.5, 65.0, -1519.5), true, null, null, false);
+        assertDoesNotThrow(() -> phase.onPredictionComplete(new PredictionComplete(0, update, true)));
+        verify(player, never()).timedOut();
+    }
+
+    private GrimPlayer createPlayer() throws Exception {
+        GrimPlayer player = GrimPlayerFixture.player();
+        player.pose = Pose.STANDING;
+        player.boundingBox = new SimpleCollisionBox(-0.3, 0.0, -0.3, 0.3, 1.8, 0.3);
+        when(player.getClientVersion()).thenReturn(ClientVersion.V_1_21_11);
+        GrimPlayerFixture.set(player, "vehicleData", new VehicleData());
+        GrimPlayerFixture.set(player, "latencyUtils", new LatencyUtils(player));
+        CompensatedWorld world = new CompensatedWorld(player);
+        GrimPlayerFixture.set(player, "compensatedWorld", world);
+        CompensatedEntities entities = new CompensatedEntities(player);
+        entities.self = new PacketEntitySelf(player);
+        GrimPlayerFixture.set(player, "compensatedEntities", entities);
+        SetbackTeleportUtil setback = new SetbackTeleportUtil(player);
+        when(player.getSetbackTeleportUtil()).thenReturn(setback);
+        doAnswer(call -> {
+            player.lastTransactionSent.incrementAndGet();
+            return null;
+        }).when(player).sendTransaction();
+
         CheckManager checks = mock(CheckManager.class);
-        when(checks.get(Phase.class)).thenReturn(phase);
         PacketWorldBorder border = mock(PacketWorldBorder.class);
         when(border.getMinX()).thenReturn(-30_000_000.0);
         when(border.getMinZ()).thenReturn(-30_000_000.0);
@@ -61,16 +206,32 @@ class PacketServerTeleportTest {
         when(checks.get(PacketWorldBorder.class)).thenReturn(border);
         GrimPlayerFixture.set(player, "checkManager", checks);
 
-        PacketServerTeleport.initializeFirstPosition(player, 1520.5, 65.0, -1519.5, 90.0f, 0.0f);
+        Phase phase = new Phase(player);
+        when(checks.get(Phase.class)).thenReturn(phase);
+        return player;
+    }
 
-        SimpleCollisionBox anchored = phaseOldBB(phase);
-        assertSame(player.boundingBox, anchored);
-        assertEquals(1520.2, anchored.minX, 1e-6);
-        assertEquals(65.0, anchored.minY, 1e-6);
-        assertEquals(-1519.8, anchored.minZ, 1e-6);
-        assertEquals(1520.8, anchored.maxX, 1e-6);
-        assertEquals(66.8, anchored.maxY, 1e-6);
-        assertEquals(-1519.2, anchored.maxZ, 1e-6);
+    private User registerPlayer(GrimPlayer player) throws Exception {
+        User user = mock(User.class);
+        when(user.getClientVersion()).thenAnswer(call -> player.getClientVersion());
+        GrimPlayerFixture.set(player, "user", user);
+        PlayerDataManager players = mock(PlayerDataManager.class);
+        when(players.getPlayer(user)).thenReturn(player);
+        GrimPlayerFixture.set(GrimAPI.INSTANCE, "playerDataManager", players);
+        return user;
+    }
+
+    private static PacketSendEvent mockTeleportEvent(User user, ServerVersion serverVersion, double x, double y, double z) {
+        WrapperPlayServerPlayerPositionAndLook wrapper = new WrapperPlayServerPlayerPositionAndLook(
+                x, y, z, 90.0f, 0.0f, (byte) 0, 1, false);
+        PacketSendEvent event = mock(PacketSendEvent.class);
+        when(event.getPacketType()).thenReturn(PacketType.Play.Server.PLAYER_POSITION_AND_LOOK);
+        when(event.getUser()).thenReturn(user);
+        when(event.getServerVersion()).thenReturn(serverVersion);
+        doReturn(wrapper).when(event).getLastUsedWrapper();
+        List<Runnable> afterSend = new ArrayList<>();
+        when(event.getTasksAfterSend()).thenReturn(afterSend);
+        return event;
     }
 
     private static SimpleCollisionBox phaseOldBB(Phase phase) throws Exception {

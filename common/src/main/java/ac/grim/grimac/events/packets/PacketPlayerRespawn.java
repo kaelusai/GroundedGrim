@@ -231,7 +231,7 @@ public class PacketPlayerRespawn extends PacketListenerAbstract {
                 ElytraN elytraN = player.checkManager.get(ElytraN.class);
                 if (elytraN != null) elytraN.onRespawnNetty();
                 Phase phase = player.checkManager.get(Phase.class);
-                if (phase != null) phase.clearTraversalState();
+                if (phase != null) phase.clearAnchor();
 
                 final boolean keepTrackedData = this.hasFlag(respawn, KEEP_TRACKED_DATA);
 

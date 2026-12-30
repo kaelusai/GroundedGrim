@@ -3,8 +3,11 @@ package ac.grim.grimac.events.packets;
 import ac.grim.grimac.GrimAPI;
 import ac.grim.grimac.checks.impl.prediction.Phase;
 import ac.grim.grimac.player.GrimPlayer;
+import ac.grim.grimac.utils.collisions.datatypes.SimpleCollisionBox;
 import ac.grim.grimac.utils.data.IntToObjectPair;
 import ac.grim.grimac.utils.math.Location;
+import ac.grim.grimac.utils.math.VectorUtils;
+import ac.grim.grimac.utils.nmsutil.GetBoundingBox;
 import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.event.PacketListenerAbstract;
 import com.github.retrooper.packetevents.event.PacketListenerPriority;
@@ -16,7 +19,6 @@ import com.github.retrooper.packetevents.protocol.teleport.RelativeFlag;
 import com.github.retrooper.packetevents.util.Vector3d;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerPositionAndLook;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerVehicleMove;
-import ac.grim.grimac.utils.nmsutil.GetBoundingBox;
 
 public class PacketServerTeleport extends PacketListenerAbstract {
 
@@ -39,10 +41,10 @@ public class PacketServerTeleport extends PacketListenerAbstract {
             double posZ = teleport.getZ();
 
             // This is the first packet sent to the client which we need to track
-            if (player.getSetbackTeleportUtil().getRequiredSetBack() == null) {
-                // Player teleport event gets called AFTER player join event
-                initializeFirstPosition(player, teleport.getX(), teleport.getY(), teleport.getZ(),
-                        teleport.getYaw(), teleport.getPitch());
+            final boolean isFirstTeleport = player.getSetbackTeleportUtil().getRequiredSetBack() == null;
+            if (isFirstTeleport) {
+                double initialY = event.getServerVersion().isOlderThan(ServerVersion.V_1_8) ? posY - 1.62 : posY;
+                initializeFirstPosition(player, posX, initialY, posZ, teleport.getYaw(), teleport.getPitch());
             }
 
             // Convert relative teleports to normal teleports
@@ -126,6 +128,27 @@ public class PacketServerTeleport extends PacketListenerAbstract {
 
             Location target = new Location(null, posX, posY, posZ, teleport.getYaw(), teleport.getPitch());
             player.getSetbackTeleportUtil().addSentTeleport(target, teleport.getDeltaMovement(), lastTransactionSent, teleport.getRelativeFlags(), true, teleport.getTeleportId());
+
+            if (!isFirstTeleport
+                    && !player.getSetbackTeleportUtil().hasAcceptedSpawnTeleport
+                    && player.latencyUtils != null
+                    && !teleport.isRelativeFlag(RelativeFlag.X)
+                    && !teleport.isRelativeFlag(RelativeFlag.Y)
+                    && !teleport.isRelativeFlag(RelativeFlag.Z)
+                    && Double.isFinite(posX) && Double.isFinite(posY) && Double.isFinite(posZ)) {
+                Vector3d clamped = VectorUtils.clampVector(posX, posY, posZ);
+                player.latencyUtils.addRealTimeTask(lastTransactionSent, () -> {
+                    if (!player.getSetbackTeleportUtil().hasAcceptedSpawnTeleport) {
+                        SimpleCollisionBox seeded = GetBoundingBox.getCollisionBoxForPlayer(
+                                player, clamped.getX(), clamped.getY(), clamped.getZ());
+                        player.boundingBox = seeded;
+                        Phase phase = player.checkManager != null ? player.checkManager.get(Phase.class) : null;
+                        if (phase != null) {
+                            phase.seedOldBB(seeded);
+                        }
+                    }
+                });
+            }
         } else if (event.getPacketType() == PacketType.Play.Server.VEHICLE_MOVE) {
             GrimPlayer player = GrimAPI.INSTANCE.getPlayerDataManager().getPlayer(event.getUser());
             if (player == null) return;
@@ -139,22 +162,22 @@ public class PacketServerTeleport extends PacketListenerAbstract {
         }
     }
 
-    /**
-     * Seeds all position-dependent state from the first server position packet.
-     * Phase is constructed before that packet and would otherwise retain the
-     * origin bounding box until the first prediction completes.
-     */
     static void initializeFirstPosition(GrimPlayer player, double x, double y, double z, float yaw, float pitch) {
-        player.x = player.lastX = x;
-        player.y = player.lastY = y;
-        player.z = player.lastZ = z;
-        player.yaw = player.lastYaw = player.lastTickYaw = yaw;
-        player.pitch = player.lastPitch = player.lastTickPitch = pitch;
+        if (Double.isFinite(x) && Double.isFinite(y) && Double.isFinite(z)) {
+            Vector3d clamped = VectorUtils.clampVector(x, y, z);
+            player.x = player.lastX = clamped.getX();
+            player.y = player.lastY = clamped.getY();
+            player.z = player.lastZ = clamped.getZ();
+            player.yaw = player.lastYaw = player.lastTickYaw = yaw;
+            player.pitch = player.lastPitch = player.lastTickPitch = pitch;
 
-        player.boundingBox = GetBoundingBox.getCollisionBoxForPlayer(player, x, y, z);
-        Phase phase = player.checkManager.get(Phase.class);
-        if (phase != null) {
-            phase.resetOldBB(player.boundingBox);
+            SimpleCollisionBox initialBox = GetBoundingBox.getCollisionBoxForPlayer(
+                    player, clamped.getX(), clamped.getY(), clamped.getZ());
+            player.boundingBox = initialBox;
+            Phase phase = player.checkManager != null ? player.checkManager.get(Phase.class) : null;
+            if (phase != null) {
+                phase.seedOldBB(initialBox);
+            }
         }
         player.pollData();
     }
