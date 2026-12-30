@@ -247,6 +247,67 @@ class CorrectingPlayerInventoryStorageTest {
     }
 
     @Test
+    void firstCorrectionStillRefreshesIfCooldownHookThrowsAfterWritingTheSlot() {
+        int slot = player.inventory.inventory.getSelected() + 36;
+        ItemStack apple = ItemStack.builder().type(ItemTypes.APPLE).amount(1).build();
+        when(platformInventory.getStackForSync(anyInt(), eq(slot), any())).thenReturn(apple);
+        doThrow(new IllegalStateException("cooldown")).when(player.attackCooldown).updateHeldItem(false);
+        player.lastTransactionSent.set(14);
+        storage.handleClientClaimedSlotSet(slot);
+        tickManager.currentTick = 21;
+
+        assertThrows(IllegalStateException.class, storage::tickWithBukkit);
+        assertEquals(ItemTypes.APPLE, storage.getItem(slot).getType());
+        assertEquals(1, scheduledCallbacks.size());
+        scheduledCallbacks.get(0).run();
+        verify(platformPlayer).updateInventory();
+        player.lastTransactionReceived.set(14);
+        assertFalse(storage.isSlotOnClient(slot));
+    }
+
+    @Test
+    void retriesRejectedRefreshEvenIfThereAreNoNewChanges() {
+        ItemStack apple = ItemStack.builder().type(ItemTypes.APPLE).amount(1).build();
+        when(platformInventory.getStackForSync(eq(0), eq(36), any())).thenReturn(apple);
+        storage.handleClientClaimedSlotSet(36);
+        var scheduler = GrimAPI.INSTANCE.getScheduler().getEntityScheduler();
+        doThrow(new IllegalStateException("scheduler rejected"), new IllegalStateException("still rejected")).doAnswer(inv -> {
+            scheduledCallbacks.add(inv.getArgument(2));
+            return null;
+        }).when(scheduler).execute(any(), any(), any(), any(), anyLong());
+        tickManager.currentTick = 21;
+        assertThrows(IllegalStateException.class, storage::tickWithBukkit);
+        assertTrue(scheduledCallbacks.isEmpty());
+        assertEquals(ItemTypes.APPLE, storage.getItem(36).getType());
+        tickManager.currentTick = 22;
+        assertThrows(IllegalStateException.class, storage::tickWithBukkit);
+        tickManager.currentTick = 23;
+        storage.tickWithBukkit();
+        tickManager.currentTick = 24;
+        storage.tickWithBukkit();
+        assertEquals(1, scheduledCallbacks.size());
+        scheduledCallbacks.get(0).run();
+        verify(platformPlayer).updateInventory();
+    }
+
+    @Test
+    void rejectedRefreshDoesNotMaskTheOriginalScanFailure() {
+        int slot = player.inventory.inventory.getSelected() + 36;
+        ItemStack apple = ItemStack.builder().type(ItemTypes.APPLE).amount(1).build();
+        when(platformInventory.getStackForSync(anyInt(), eq(slot), any())).thenReturn(apple);
+        var hook = new IllegalStateException("cooldown");
+        var rejected = new IllegalStateException("scheduler rejected");
+        doThrow(hook).when(player.attackCooldown).updateHeldItem(false);
+        var scheduler = GrimAPI.INSTANCE.getScheduler().getEntityScheduler();
+        doThrow(rejected).when(scheduler)
+                .execute(any(), any(), any(), any(), anyLong());
+        storage.handleClientClaimedSlotSet(slot);
+        tickManager.currentTick = 21;
+        assertSame(hook, assertThrows(IllegalStateException.class, storage::tickWithBukkit));
+        assertArrayEquals(new Throwable[]{rejected}, hook.getSuppressed());
+    }
+
+    @Test
     void recoversAfterDroppedTaskAndKeepsNeedResendIndependent() {
         ItemStack apple = ItemStack.builder().type(ItemTypes.APPLE).amount(1).build();
 

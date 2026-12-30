@@ -60,6 +60,8 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
     // lastTransactionReceived at the last write to each slot. A write from the server gets here as soon as the client
     // could have it, so the client surely has it once it has answered one more transaction
     private final int[] lastWrite;
+    // A failed enqueue leaves the cache corrected, so the next scan cannot infer a resend from it.
+    private volatile boolean retryRefresh;
 
     public CorrectingPlayerInventoryStorage(GrimPlayer player, int size) {
         super(size);
@@ -153,9 +155,16 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
             ItemStack serverside = player.platformPlayer.getInventory().getStackForSync(bukkitSlot, slot, existing);
 
             if (existing.getType() != serverside.getType() || existing.getAmount() != serverside.getAmount()) {
-                setItem(slot, serverside);
-                // The server's own inventory can be ahead of what it has sent, only a transaction sent from here on tells
-                lastWrite[slot] = player.lastTransactionSent.get();
+                try {
+                    setItem(slot, serverside);
+                } catch (RuntimeException failure) {
+                    // The held-item hook runs after the slot write. Do not lose that correction.
+                    retryRefresh = true;
+                    throw failure;
+                } finally {
+                    // The server inventory can be ahead of what it has sent to the client.
+                    lastWrite[slot] = player.lastTransactionSent.get();
+                }
                 return true;
             }
         }
@@ -192,6 +201,7 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
         // Loop all slot changes the client has predicted and check that the server has accepted them
         int tickID = currentTick();
         boolean needsRefresh = false;
+        RuntimeException scanFailure = null;
         try {
             for (Iterator<Map.Entry<Integer, Integer>> it = pendingFinalizedSlot.entrySet().iterator(); it.hasNext(); ) {
                 Map.Entry<Integer, Integer> entry = it.next();
@@ -219,10 +229,20 @@ public class CorrectingPlayerInventoryStorage extends InventoryStorage {
                     needsRefresh |= checkThatBukkitIsSynced(slotToCheck);
                 }
             }
+        } catch (RuntimeException failure) {
+            scanFailure = failure;
+            throw failure;
         } finally {
-            if (needsRefresh) {
-                GrimAPI.INSTANCE.getScheduler().getEntityScheduler().execute(player.platformPlayer, GrimAPI.INSTANCE.getGrimPlugin(),
-                        () -> player.platformPlayer.updateInventory(), null, 0);
+            if (needsRefresh || retryRefresh) {
+                retryRefresh = false;
+                try {
+                    GrimAPI.INSTANCE.getScheduler().getEntityScheduler().execute(player.platformPlayer, GrimAPI.INSTANCE.getGrimPlugin(),
+                            () -> player.platformPlayer.updateInventory(), null, 0);
+                } catch (RuntimeException failure) {
+                    retryRefresh = true;
+                    if (scanFailure == null) throw failure;
+                    if (failure != scanFailure) scanFailure.addSuppressed(failure);
+                }
             }
         }
 
